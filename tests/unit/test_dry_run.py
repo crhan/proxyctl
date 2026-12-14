@@ -62,6 +62,23 @@ def _assert_plan_step_schema(plan):
         assert isinstance(s["requires_sudo"], bool)
 
 
+@pytest.mark.parametrize("flag", ["--dry-run", "-n"])
+def test_dry_run_skips_linux_session_initialization(monkeypatch, flag):
+    monkeypatch.setattr(cli, "IS_LINUX", True)
+    monkeypatch.setattr(cli, "IS_MACOS", False)
+    _ban_subprocess(monkeypatch)
+
+    def unexpected_session_init():
+        pytest.fail("dry-run must not initialize the Linux user session")
+
+    monkeypatch.setattr(cli, "ensure_linux_user_session", unexpected_session_init)
+    out, _, code = _run_capture(["proxyctl", flag, "mode", "tun", "--json"])
+    assert code == 0
+    doc = json.loads(out)
+    assert doc["data"]["dry_run"] is True
+    _assert_plan_step_schema(doc["data"]["plan"])
+
+
 # ── 单个命令 dry-run 验收 ─────────────────────────────────────────────────
 def test_mode_dry_run_emits_plan(monkeypatch):
     _ban_subprocess(monkeypatch)

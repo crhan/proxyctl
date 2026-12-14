@@ -446,3 +446,34 @@ def test_ensure_linux_user_session_starts_manager_when_down(
 
     assert ["sudo", "-n", "systemctl", "start", "user@424242.service"] \
         in fake_subprocess.calls
+
+
+@pytest.mark.parametrize("startup_error", [FileNotFoundError, PermissionError])
+def test_ensure_linux_user_session_skips_wait_when_tools_unavailable(
+        monkeypatch, startup_error):
+    monkeypatch.setattr(cli, "IS_LINUX", True)
+    monkeypatch.setattr(cli, "_ensure_user_bus_env", lambda: None)
+
+    def unavailable(*args, **kwargs):
+        raise startup_error
+
+    def unexpected_wait(*args):
+        pytest.fail("do not wait for a manager that could not start")
+
+    monkeypatch.setattr(cli, "run", unavailable)
+    monkeypatch.setattr(cli.time, "sleep", unexpected_wait)
+    cli.ensure_linux_user_session()
+
+
+def test_ensure_linux_user_session_skips_wait_when_sudo_fails(
+        monkeypatch, fake_subprocess):
+    monkeypatch.setattr(cli, "IS_LINUX", True)
+    monkeypatch.setattr(cli, "_ensure_user_bus_env", lambda: None)
+    fake_subprocess.set_default(returncode=1)
+
+    def unexpected_wait(*args):
+        pytest.fail("do not wait after sudo reports a startup failure")
+
+    monkeypatch.setattr(cli.time, "sleep", unexpected_wait)
+    cli.ensure_linux_user_session()
+    assert any(cmd[:2] == ["sudo", "-n"] for cmd in fake_subprocess.calls)
