@@ -1875,13 +1875,18 @@ def _system_proxy_points_to_loopback(port: int) -> bool:
 
 
 def _quick_connectivity(api_base: str, port: int) -> bool:
-    """通过本地代理端口请求一个轻量 URL。"""
+    """通过本地代理端口请求一个轻量 URL。
+
+    预算 5s：引擎冷启动后 url-test 组首轮节点探测 + DNS + TLS 首连可能
+    超过 2s（实测 TUIC 冷启动 ~2s 贴边），2s 预算会把刚自愈的引擎误判成
+    连通性失败。热态探测仍 ~0.2s 返回，不影响 doctor 常规耗时。
+    """
     proxy = f"http://127.0.0.1:{port}"
     try:
         r = subprocess.run(
             ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-             "-x", proxy, "--max-time", "2", "https://www.google.com"],
-            capture_output=True, text=True, timeout=3,
+             "-x", proxy, "--max-time", "5", "https://www.google.com"],
+            capture_output=True, text=True, timeout=6,
         )
         return r.stdout.strip().startswith(("2", "3"))
     except (OSError, subprocess.TimeoutExpired):

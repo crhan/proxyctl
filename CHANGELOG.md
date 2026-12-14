@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux：logind 被 mask 的机器上，普通 ssh 会话里 `doctor`/`status` 不再把在跑的引擎误判成没启动。**
+  这类机器的 ssh 会话缺 `XDG_RUNTIME_DIR` / `DBUS_SESSION_BUS_ADDRESS`，
+  所有 `systemctl --user` 报 "Failed to connect to bus"，`engine_up` 误判
+  为 false 并连带跳过 `connectivity_ok`，`start`/`stop`/`restart` 也全部失效。
+  现在入口自动从 `/run/user/<uid>` 补齐会话环境变量；user manager 没起时
+  尝试 `sudo -n systemctl start user@<uid>.service` 拉起（失败静默降级，
+  不影响正常机器——正常会话只多一次 ~10ms 的可达性查询）；拉起后有界等待
+  manager 与引擎端口就绪，避免撞上启动竞态（`is-active` 瞬时 active 但端口
+  未 bind 的假阴性）。
+- **`doctor` 连通性探测预算从 2s 放宽到 5s。** 引擎冷启动后首轮节点探测 +
+  DNS + TLS 首连可能贴边超过 2s（TUIC 线路实测 ~2s），旧预算会把刚自愈的
+  引擎误判成 `connectivity_ok=false`。热态探测耗时不变（~0.2s）。
+
 ## [0.5.16] — 2026-11-18
 
 ### Fixed

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -396,3 +397,52 @@ def test_get_engine_version_handles_both_mihomo_formats(
     assert not info["version"].startswith("v"), (
         f"version must be normalized without 'v' prefix, got {info['version']!r}"
     )
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Linux user bus 兜底（logind masked 机器回归）
+# 真实 bug：ssh 会话缺 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS 时
+# `systemctl --user` 全部 "Failed to connect to bus"，doctor 把在跑的引擎
+# 误判成没启动（engine_up=False 连带 connectivity_ok 跳过），start/stop 失效。
+# ────────────────────────────────────────────────────────────────────────────
+
+def test_ensure_linux_user_session_noop_on_macos(monkeypatch, fake_subprocess):
+    monkeypatch.setattr(cli, "IS_LINUX", False)
+    cli.ensure_linux_user_session()
+    assert fake_subprocess.calls == []
+
+
+def test_ensure_linux_user_session_fills_bus_env(monkeypatch, fake_subprocess):
+    monkeypatch.setattr(cli, "IS_LINUX", True)
+    uid = os.getuid()
+    runtime = f"/run/user/{uid}"
+    if not os.path.isdir(runtime) or not os.path.exists(f"{runtime}/bus"):
+        pytest.skip("本机无 systemd user bus 运行时目录")
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    fake_subprocess.set_prefix_result(
+        ["systemctl", "--user", "is-system-running"], stdout="running\n")
+
+    cli.ensure_linux_user_session()
+
+    assert os.environ["XDG_RUNTIME_DIR"] == runtime
+    assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={runtime}/bus"
+    # manager 正常时不应尝试 sudo 拉起
+    assert not any(c[:2] == ["sudo", "-n"] for c in fake_subprocess.calls)
+
+
+def test_ensure_linux_user_session_starts_manager_when_down(
+        monkeypatch, fake_subprocess):
+    monkeypatch.setattr(cli, "IS_LINUX", True)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 424242)  # 不存在的 runtime 目录
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    fake_subprocess.set_prefix_result(
+        ["systemctl", "--user", "is-system-running"],
+        stderr="Failed to connect to bus", returncode=1)
+    fake_subprocess.set_default(returncode=0)
+
+    cli.ensure_linux_user_session()
+
+    assert ["sudo", "-n", "systemctl", "start", "user@424242.service"] \
+        in fake_subprocess.calls

@@ -64,6 +64,75 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 USER_PLUGIN_DIR = os.path.join(DEFAULT_CONFIG_DIR, "plugins")
 
 
+def _ensure_user_bus_env() -> None:
+    """Linux：补齐 systemd --user 需要的会话环境变量。
+
+    logind 被 mask / 容器等场景下 pam_systemd 不注册会话，ssh  shell 缺
+    XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS，所有 `systemctl --user`
+    报 "Failed to connect to bus"——doctor 会把明明在跑的引擎误判成没启动
+    （connectivity_ok 连带跳过），start/stop/restart 也全部失效。
+    这里从约定路径 /run/user/<uid> 补齐；只补环境变量，不碰服务状态。
+    """
+    runtime_dir = f"/run/user/{os.getuid()}"
+    if not os.environ.get("XDG_RUNTIME_DIR") and os.path.isdir(runtime_dir):
+        os.environ["XDG_RUNTIME_DIR"] = runtime_dir
+    bus = f"{runtime_dir}/bus"
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(bus):
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+
+
+def _user_manager_responsive() -> bool:
+    """systemd --user manager 是否可达（manager 没起时 bus socket 不存在）。"""
+    r = run(["systemctl", "--user", "is-system-running"], capture=True)
+    return r.returncode == 0 or "degraded" in (r.stdout or "")
+
+
+def _ensure_user_manager() -> bool:
+    """Linux：user manager 没起时拉起（需要 sudo -n；失败静默降级）。
+
+    正常机器由 pam_systemd/logind 在登录时启动 user@UID.service，此处不介入；
+    仅 logind 被 mask 的机器（enable-linger 不可用）走到这里。
+    返回是否执行了拉起动作。
+    """
+    if _user_manager_responsive():
+        return False
+    run(["sudo", "-n", "systemctl", "start", f"user@{os.getuid()}.service"],
+        capture=True)
+    _ensure_user_bus_env()
+    return True
+
+
+def ensure_linux_user_session() -> None:
+    """Linux 入口兜底：保证 `systemctl --user` 可用（环境变量 + manager）。
+
+    幂等：正常会话两个变量都在、manager 在跑，只多一次 is-system-running
+    查询（~10ms）。macOS 直接返回。
+    """
+    if not IS_LINUX:
+        return
+    _ensure_user_bus_env()
+    if not _user_manager_responsive():
+        if _ensure_user_manager():
+            # manager 刚拉起时 default.target 的 wants 还在排队，立刻探测会
+            # 撞上启动竞态（is-active 瞬时 active 但端口未 bind）。有界等
+            # manager 可达 + 引擎端口就绪；超时静默放行，由调用方如实报告。
+            for _ in range(20):
+                if _user_manager_responsive():
+                    break
+                time.sleep(0.25)
+            try:
+                cfg_port = int(load_config().get("proxy_port", 7890))
+            except (TypeError, ValueError):
+                cfg_port = 7890
+            for _ in range(40):
+                try:
+                    with socket.create_connection(("127.0.0.1", cfg_port),
+                                                  timeout=0.25):
+                        break
+                except OSError:
+                    time.sleep(0.25)
+
+
 def load_config() -> dict:
     """加载配置文件，返回合并后的配置字典。"""
     cfg = DEFAULTS.copy()
@@ -2735,6 +2804,9 @@ def main():
         cmd_subcommand_help(sys.argv[1])
         return
 
+    # Linux：ssh 会话可能缺 user bus 环境（logind masked），先补齐再分发，
+    # 否则 doctor/status/start 等所有 systemctl --user 路径全部误判。
+    ensure_linux_user_session()
     config = load_config()
     backend = get_backend(config)
     registry = load_plugins(config)
