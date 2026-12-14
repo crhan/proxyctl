@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.5.17] — 2026-12-14
+
 ### Fixed
 
 - **Linux：logind 被 mask 的机器上，普通 ssh 会话里 `doctor`/`status` 不再把在跑的引擎误判成没启动。**
