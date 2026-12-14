@@ -83,7 +83,10 @@ def _ensure_user_bus_env() -> None:
 
 def _user_manager_responsive() -> bool:
     """systemd --user manager 是否可达（manager 没起时 bus socket 不存在）。"""
-    r = run(["systemctl", "--user", "is-system-running"], capture=True)
+    try:
+        r = run(["systemctl", "--user", "is-system-running"], capture=True)
+    except OSError:
+        return False
     return r.returncode == 0 or "degraded" in (r.stdout or "")
 
 
@@ -92,12 +95,19 @@ def _ensure_user_manager() -> bool:
 
     正常机器由 pam_systemd/logind 在登录时启动 user@UID.service，此处不介入；
     仅 logind 被 mask 的机器（enable-linger 不可用）走到这里。
-    返回是否执行了拉起动作。
+    返回启动命令是否成功。
     """
     if _user_manager_responsive():
         return False
-    run(["sudo", "-n", "systemctl", "start", f"user@{os.getuid()}.service"],
-        capture=True)
+    try:
+        result = run(
+            ["sudo", "-n", "systemctl", "start", f"user@{os.getuid()}.service"],
+            capture=True,
+        )
+    except OSError:
+        return False
+    if result.returncode != 0:
+        return False
     _ensure_user_bus_env()
     return True
 
@@ -2806,7 +2816,9 @@ def main():
 
     # Linux：ssh 会话可能缺 user bus 环境（logind masked），先补齐再分发，
     # 否则 doctor/status/start 等所有 systemctl --user 路径全部误判。
-    ensure_linux_user_session()
+    # 预览只生成计划，不能探测或拉起 systemd 用户服务。
+    if not GLOBAL_FLAGS["dry_run"]:
+        ensure_linux_user_session()
     config = load_config()
     backend = get_backend(config)
     registry = load_plugins(config)
