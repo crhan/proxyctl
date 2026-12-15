@@ -1,0 +1,64 @@
+src/proxyctl/check.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 61
+tests/unit/test_core_plugin.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 279
+src/proxyctl/suggest_rules.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 114
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 47,324,518,727,944
+  s_c54bb3f54bd30d::t_d79bb23b8e2509 8-9,12-13
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 10-11
+tests/unit/test_connections.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 20,441,457,467,484,487,495-496,503-504,570,595,652,692,1073,1079,1083,1133,1296
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 468
+tests/unit/test_check_groups_bench.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 367,375,378,392,395,412,415,430,435,456-457,459
+src/proxyctl/autostart.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 3
+README.md
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 132
+src/proxyctl/explain.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 2027
+tests/unit/test_check.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 154
+tests/unit/test_trace_sections.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 134,150,161
+src/proxyctl/core/plugin.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 186
+src/proxyctl/subscription.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 291-293
+.gitignore
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 53,77
+tests/unit/test_subscription.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 32,40,77,153
+tests/unit/test_traffic.py
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 137-138
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 129,158
+tests/unit/test_cli_helpers.py
+  s_c54bb3f54bd30d::t_1c995d4e3e8951 65,73,81-82
+pyproject.toml
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 52
+src/proxyctl/connections.py
+  s_c54bb3f54bd30d::t_f71aa3c6ef0976 514,516,518-520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "838bdb97bd5b085876ebd65ecce5fa7e7953c62b",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1c995d4e3e8951": 5,
+    "t_d79bb23b8e2509": 5,
+    "t_f71aa3c6ef0976": 5
+  }
+}
