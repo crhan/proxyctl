@@ -183,6 +183,43 @@ def test_proxy_groups_section_dedup_subgroup_across_groups(fake_subprocess, caps
     assert "(详见上方)" in plain
 
 
+def test_proxy_groups_section_non_now_subgroup_printed_as_top_level(
+        fake_subprocess, capsys):
+    """回归：selector 的非 now 子组只打 summary 不展开叶子，但它同时是
+    check_groups 顶层组时必须完整打印自己的成员——旧逻辑把它标记成
+    "已展开"并跳过顶层打印，成员列表永远不显示（或被误读成上一个组的
+    平铺节点）。"""
+    payload = {"proxies": {
+        "proxy": {"type": "Selector", "now": "proxy-tuic",
+                  "all": ["proxy-tuic", "proxy-http", "n-leaf", "DIRECT"]},
+        "proxy-tuic": {"type": "URLTest", "now": "t1", "all": ["t1"]},
+        "proxy-http": {"type": "URLTest", "now": "h1", "all": ["h1", "h2"]},
+        "t1": {"type": "Tuic",
+               "history": [{"delay": 67, "time": "2026-12-14T00:00:00Z"}]},
+        "h1": {"type": "HTTP",
+               "history": [{"delay": 71, "time": "2026-12-14T00:00:00Z"}]},
+        "h2": {"type": "HTTP",
+               "history": [{"delay": 78, "time": "2026-12-14T00:00:00Z"}]},
+        "n-leaf": {"type": "Shadowsocks",
+                   "history": [{"delay": 90, "time": "2026-12-14T00:00:00Z"}]},
+        "DIRECT": {"type": "Direct", "history": []},
+    }}
+    fake_subprocess.set_default(stdout=json.dumps(payload))
+    assert check._proxy_groups_section(
+        "http://x", "s", groups=["proxy", "proxy-tuic", "proxy-http"]) is True
+    import re
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+    # proxy-http 作为顶层组必须展开自己的叶子
+    assert "h1:71" in plain, "非 now 子组的顶层成员列表被吞"
+    assert "h2:78" in plain
+    # now 子组 proxy-tuic 的叶子仍只展开一次，顶层不重复打印（dedup 语义保留）
+    assert plain.count("t1:67") == 1
+    assert "proxy-tuic(url)" in plain
+    # selector 自己的真节点必须先于子组 summary 打印，避免表格被误读成
+    # 最后一个子组的成员
+    assert plain.index("n-leaf:90") < plain.index("proxy-tuic(url)")
+
+
 # ────────────────────────────────────────────────────────────────────────────
 # cmd_bench
 # ────────────────────────────────────────────────────────────────────────────
@@ -316,6 +353,116 @@ def test_fetch_probe_timeout(monkeypatch):
     monkeypatch.setattr(_sp, "run", boom)
     out = check._fetch_probe(OutboundProbe(name="x"), {})
     assert out == ""
+
+
+def test_capture_route_with_retry_catches_fast_target(monkeypatch):
+    """回归：内网 302 这类快响应连接表抓不到，重试探测期间应能抓到。"""
+    from types import SimpleNamespace
+    calls = {"n": 0}
+
+    def fake_conns(api, secret):
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return []
+        return [{"metadata": {"host": "yuque.antfin.com"},
+                 "chains": ["DIRECT"], "start": "2026-12-14T10:00:00Z"}]
+
+    monkeypatch.setattr(check, "_api_connections", fake_conns)
+    monkeypatch.setattr(check, "_route_from_log",
+                        lambda *a, **k: {"found": False})
+    monkeypatch.setattr(check, "_test_url",
+                        lambda *a, **k: (True, "ok"))
+    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+                             mode="proxy", timeout=8)
+    route = check._capture_route_with_retry("http://x", "s", target,
+                                            "yuque.antfin.com", 7890)
+    assert route.get("found") is True
+    assert route["group"] == "DIRECT"
+
+
+def test_capture_route_with_retry_falls_back_to_log(monkeypatch):
+    """回归：连接表永远抓不到快请求（tracker 注册时机），日志兜底必须生效。"""
+    from types import SimpleNamespace
+    monkeypatch.setattr(check, "_api_connections", lambda *a: [])
+    monkeypatch.setattr(check, "_test_url", lambda *a, **k: (True, "ok"))
+    monkeypatch.setattr(check, "_route_from_log",
+                        lambda host, since: {"found": True, "line": "DIRECT",
+                                             "group": "DIRECT",
+                                             "chain": "DIRECT"})
+    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+                             mode="proxy", timeout=8)
+    route = check._capture_route_with_retry("http://x", "s", target,
+                                            "yuque.antfin.com", 7890)
+    assert route.get("found") is True
+    assert route["group"] == "DIRECT"
+
+
+def test_capture_route_with_retry_gives_up_after_attempts(monkeypatch):
+    from types import SimpleNamespace
+    probes = {"n": 0}
+
+    def count_probe(*a, **k):
+        probes["n"] += 1
+        return (True, "ok")
+
+    monkeypatch.setattr(check, "_api_connections", lambda *a: [])
+    monkeypatch.setattr(check, "_route_from_log",
+                        lambda *a, **k: {"found": False})
+    monkeypatch.setattr(check, "_test_url", count_probe)
+    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+                             mode="proxy", timeout=8)
+    route = check._capture_route_with_retry("http://x", "s", target,
+                                            "yuque.antfin.com", 7890,
+                                            attempts=2)
+    assert route.get("found") is False
+    assert probes["n"] == 2
+
+
+def test_route_from_log_parses_direct_and_proxy_chains(monkeypatch, tmp_path):
+    """日志兜底解析：DIRECT 行与 proxy[节点] 行都要正确拆出 group/chain。"""
+    import time as _time
+    from datetime import datetime
+    now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    (tmp_path / ".config" / "mihomo").mkdir(parents=True)
+    log = tmp_path / ".config" / "mihomo" / "mihomo.log"
+    log.write_text(
+        f'time="{now}.123+08:00" level=info msg="[TCP] 127.0.0.1:1 --> old.example.com:443 match Match using proxy[日本1]"\n'
+        f'time="{now}.456+08:00" level=info msg="[TCP] 127.0.0.1:2 --> yuque.antfin.com:443 match DomainSuffix(antfin.com) using DIRECT"\n'
+        f'time="{now}.789+08:00" level=info msg="[TCP] 127.0.0.1:3 --> github.com:443 match DomainSuffix(github.com) using proxy[新加坡2(TUIC)]"\n',
+        encoding="utf-8")
+    monkeypatch.setattr(check.os.path, "expanduser", lambda p: str(tmp_path))
+    since = _time.time() - 2
+    r = check._route_from_log("yuque.antfin.com", since)
+    assert r["found"] and r["group"] == "DIRECT" and r["chain"] == "DIRECT"
+    r = check._route_from_log("github.com", since)
+    assert r["found"] and r["group"] == "proxy"
+    assert r["chain"] == "proxy → 新加坡2(TUIC)"
+    # since 之前的行不认
+    assert check._route_from_log("old.example.com", _time.time() + 5)["found"] is False
+
+
+def test_test_url_clears_no_proxy_env(monkeypatch):
+    """回归：显式 --proxy 时 curl 仍尊重 NO_PROXY，内网域名会绕过代理直连，
+    check 的路由校验就永远抓不到连接。_test_url 必须把 no_proxy 一并清掉。"""
+    captured = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = cmd
+        captured["env"] = kw.get("env", {})
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, "302", "")
+
+    monkeypatch.setattr(check.subprocess, "run", fake_run)
+    monkeypatch.setenv("no_proxy", ".antfin.com,.alipay.com")
+    monkeypatch.setenv("NO_PROXY", ".antfin.com,.alipay.com")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:7890")
+    ok, _ = check._test_url("https://yuque.antfin.com", "yuque", "proxy", 8)
+    assert ok
+    assert "--proxy" in captured["cmd"]
+    env = captured["env"]
+    assert not any(k.lower() == "no_proxy" for k in env), \
+        "no_proxy 未清除，内网域名会绕过代理"
+    assert not any(k.lower() == "http_proxy" for k in env)
 
 
 def test_target_uses_expected_proxy(fake_subprocess):

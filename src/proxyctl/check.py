@@ -10,6 +10,7 @@ import platform
 import re as _re_mod
 import socket
 import subprocess
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -56,9 +57,12 @@ def _test_url(url: str, desc: str, mode: str = "proxy", timeout: int = 8,
     mode=direct: 绕过所有代理 (--noproxy '*')
     返回 (ok: bool, line: str)，调用方负责 print。
     """
+    # no_proxy/NO_PROXY 也必须清：显式 --proxy 时 curl 仍尊重 NO_PROXY，
+    # 内网域名（.antfin.com 等）会绕过代理直连——check 要验证的恰恰是
+    # "走代理时命中 DIRECT 规则"，请求必须真的进引擎。
     env = {k: v for k, v in os.environ.items()
-           if k not in ("http_proxy", "https_proxy", "all_proxy",
-                        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
+           if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
+                                "no_proxy")}
     cmd = ["curl", "--http1.1", "-s", "-o", "/dev/null", "-w", "%{http_code}",
            "--max-time", str(timeout)]
     if mode == "proxy":
@@ -162,6 +166,95 @@ def _route_matches_expected_proxy(route: dict,
     if actual.lower() == expected_proxy.lower():
         return True, ""
     return False, f" expected {expected_proxy}, got {actual or '?'}"
+
+
+def _route_from_log(host: str, since: float) -> dict:
+    """从 mihomo 路由决策日志反查 host 的最新路由（/connections 的兜底）。
+
+    快响应目标（内网 302 等）的请求生命周期可能短于 mihomo tracker 的
+    注册时机，/connections 永远抓不到；但路由决策日志是同步写的，请求
+    结束后 1ms 内可见。只认 since（time.time()）之后的行，避免拿到旧路由。
+    日志行格式: [TCP] src --> host:port match Rule using chain[leaf]
+    """
+    from datetime import datetime
+    log = os.path.join(os.path.expanduser("~"), ".config", "mihomo", "mihomo.log")
+    try:
+        r = subprocess.run(["tail", "-n", "300", log],
+                           capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"found": False}
+    best = None
+    for line in r.stdout.splitlines():
+        if f"--> {host}:" not in line:
+            continue
+        tm = _re_mod.search(r'time="(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})', line)
+        if not tm:
+            continue
+        try:
+            ts = datetime.strptime(tm.group(1), "%Y-%m-%dT%H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        if ts < since - 1:  # 日志时间戳秒级精度，留 1s 容差
+            continue
+        cm = _re_mod.search(r"using\s+(.+?)\"?\s*$", line)
+        if not cm:
+            continue
+        best = (ts, cm.group(1).strip())
+    if not best:
+        return {"found": False}
+    chain_str = best[1]
+    leaf = chain_str.split("[", 1)[0].strip()
+    # 节点名自身可能含括号（如 新加坡2(TUIC)），只剥最外层方括号
+    nodes = ([chain_str.split("[", 1)[1].rsplit("]", 1)[0]]
+             if "[" in chain_str else [])
+    parts = ([leaf] if leaf and leaf != "DIRECT" else []) + nodes
+    if leaf == "DIRECT" and not nodes:
+        parts = ["DIRECT"]
+    # 日志链是 组[叶子] 顺序；group 取组（与 /connections chains[-1] 语义一致）
+    group = leaf if leaf else (nodes[-1] if nodes else "")
+    return {
+        "found": True,
+        "line": parts[0] if parts else "?",
+        "group": group,
+        "chain": " → ".join(parts) if parts else "?",
+    }
+
+
+def _capture_route_with_retry(api_base: str, api_secret: str, target,
+                              host: str, proxy_port: int,
+                              attempts: int = 3) -> dict:
+    """快响应目标的路由抓取：重发探测 + 并发轮询 /connections + 日志兜底。
+
+    内网 302 这类 <100ms 的响应，请求生命周期可能短于 mihomo tracker 注册
+    时机，/connections 永远抓不到。每轮探测后先查连接表，再查路由决策日志
+    （同步写、请求后 1ms 可见，只认本轮探测之后的行）。
+    """
+    for _ in range(attempts):
+        captured: dict = {}
+        stop_evt = threading.Event()
+
+        def _poll():
+            while not stop_evt.is_set():
+                r = _route_from_connections(
+                    _api_connections(api_base, api_secret), host)
+                if r.get("found"):
+                    captured.update(r)
+                    return
+                stop_evt.wait(0.03)
+
+        t = threading.Thread(target=_poll, daemon=True)
+        t.start()
+        since = time.time()
+        _test_url(target.url, target.name, target.mode,
+                  target.timeout, proxy_port=proxy_port)
+        stop_evt.set()
+        t.join(timeout=0.5)
+        if captured.get("found"):
+            return captured
+        route = _route_from_log(host, since)
+        if route.get("found"):
+            return route
+    return {"found": False}
 
 
 def _target_uses_expected_proxy(api_base: str, api_secret: str, url: str,
@@ -516,25 +609,21 @@ def _proxy_groups_section(api_base: str, api_secret: str,
             if not has_subgroup:
                 print_members(gmembers, gnow)
             else:
-                leaf_buf: list = []
-
-                def flush_leaves():
-                    if leaf_buf:
-                        print_members(leaf_buf, gnow)
-                        leaf_buf.clear()
-
+                # 真节点先统一打印，再打子组 summary + now 子组展开——
+                # 否则平铺节点表紧跟在子组 summary 行后面，会被误读成
+                # 该子组的成员列表
+                leaf_buf = [m for m in gmembers
+                            if not proxies.get(m, {}).get("all")]
+                if leaf_buf:
+                    print_members(leaf_buf, gnow)
                 for m in gmembers:
                     sub = proxies.get(m, {})
                     if sub.get("all"):
-                        flush_leaves()
                         already = print_sub_summary(m, sub, is_now=(m == gnow))
                         if m == gnow and not already:
                             print_members(sub.get("all", []),
                                           sub.get("now", "?"))
-                        expanded_subgroups.add(m)
-                    else:
-                        leaf_buf.append(m)
-                flush_leaves()
+                            expanded_subgroups.add(m)
         else:
             print_members(gmembers, gnow)
         # 顶层组本身展开完后也标记，避免被下层组重新展开
@@ -562,10 +651,12 @@ def _proxy_groups_section(api_base: str, api_secret: str,
                     for m in members
                 ],
             })
-        # selector/fallback 展开的子组标记为已显示
+        # 只折叠叶子已展开过的子组；仅出现过 summary 行的子组仍要作为
+        # 顶层组完整打印（否则它的成员列表永远不显示，或被误读成上一个
+        # 组的平铺节点列表）
         if g.get("type") in ("Selector", "Fallback"):
             for m in g.get("all", []):
-                if proxies.get(m, {}).get("all"):
+                if m in expanded_subgroups:
                     shown.add(m)
 
 
@@ -913,9 +1004,10 @@ def cmd_check(engine, api: str, api_secret: str,
 
     import threading
 
+    # no_proxy 也要清：显式 --proxy 时 curl 仍尊重 NO_PROXY，会让探测绕过引擎
     env_clean = {k: v for k, v in os.environ.items()
-                 if k not in ("http_proxy", "https_proxy", "all_proxy",
-                              "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
+                 if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
+                                      "no_proxy")}
 
     # [4/4] 出口 IP 探测：从插件收集到的 probes 决定有哪些出口
     probes = []
@@ -1256,6 +1348,14 @@ def cmd_check(engine, api: str, api_secret: str,
                     # 提供的友好兜底），而不是裸 "?"。
                     route = (captured if captured.get("found")
                              else _target_route(api, api_secret, target.url))
+                    # 快响应目标（内网 302 等，<100ms）可能整个请求生命周期
+                    # 都短于一次 /connections 查询，首轮必然抓不到。带
+                    # expected_proxy 的目标路由校验是硬判定，重发探测并在
+                    # 请求存活期间轮询，最多 3 轮；无 expected 的目标保持
+                    # 轻量，抓不到就显示 "—"。
+                    if expected and not route.get("found"):
+                        route = _capture_route_with_retry(
+                            api, api_secret, target, host, proxy_port)
                     if route.get("found"):
                         route_line = str(route.get("line") or route_line)
                         route_chain = str(route.get("chain") or "")
