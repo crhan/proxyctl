@@ -111,7 +111,7 @@ def _is_public_bind(host: str | None) -> bool:
 def controller_rules(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """controller 规则 — v0.5.1 修复复合判定 bug。
 
-    哥 2026-05-19 指出的设计问题："只有本机才能访问为什么还要看密钥复杂度？"
+    设计问题："只有本机才能访问为什么还要看密钥复杂度？"
 
     旧逻辑（v0.5.0）独立判断 empty_secret / weak_secret / public_bind，
     导致 bind=127.0.0.1 + secret 短也会触发 weak_secret advisory ——

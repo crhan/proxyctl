@@ -5,6 +5,40 @@
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-15
+
+升级前请阅读[扩展迁移指南](https://github.com/crhan/proxyctl/blob/v0.6.0/docs/EXTENSIONS.md)。旧版系统任务需要单独更新，安装 Python 包不会替换已注册的系统任务。
+
+### Changed
+
+- status 和 check 只检查 dns_lock_label 指定的服务。使用自定义标签时请显式配置。
+
+- connections 按系统扩展路径识别连接归属。无法获取进程路径时，不再仅凭应用名称判定为系统扩展。
+
+### Added
+
+- macOS 用户会话可用 plugins watch 监听路由事件。status 与 check 使用带版本的本地观测快照。
+
+- Agent 可用 plugins scaffold 创建插件，macOS 上可用 validate 和 test 离线校验与回放。
+
+- `recover --plugin ID --dry-run` 可预览局部修复，实际执行前会重新检查资源冲突。
+
+- `check --plugin ID` 仅执行指定插件的连通性探测，支持 JSON 和 TSV。
+
+- 用户插件可以为诊断命令提供环境快照，并在 trace 发起网络请求前限制探测。
+
+- DNS 钩子和启动、停止、恢复回调现在可用。通过 `plugins --json` 查看已注册的能力。
+
+### Breaking
+
+- restart 不再清理特定出口的失败标志，check 不再读取私有看门狗日志。扩展可在 on_start 和 status_sections 中处理自身状态。
+
+- macOS DNS daemon 仅运行系统目录中的固定脚本，不加载用户代码。请按 docs/EXTENSIONS.md 安装，再将用户任务迁至 plugins watch。
+
+- status 和 check 的辅助进程检查由 extra_daemons 配置驱动，原专用状态字段迁移到 daemons 映射。
+
+- 企业网络检测、厂商 DNS 写入和专用出口自愈移交用户扩展。升级前将旧配置转换为本地插件并同步更新看门狗，详见 docs/EXTENSIONS.md。
+
 ## [0.5.19] — 2026-12-15
 
 ### Fixed
@@ -14,7 +48,7 @@
   列表永远不显示，视觉上还会被误读成上一个组的平铺节点。现在只有叶子真正
   展开过的子组才折叠为"(详见上方)"，其余顶层组完整打印。
 - **`check` 的代理探测不再被 `NO_PROXY` 环境变量绕过。** 显式 `--proxy` 时
-  curl 仍尊重 `NO_PROXY`，配置了内网域名绕过（如 `.antfin.com`）的机器上，
+  curl 仍尊重 `NO_PROXY`，配置了内网域名绕过（如 `.example.org`）的机器上，
   内网目标的探测请求实际直连、根本不进引擎，路由校验永远报
   "no active connection found"。现在 `check` 的连通性探测与出口 IP 探测
   都会清除 `no_proxy`/`NO_PROXY`，请求真正走引擎。
@@ -291,7 +325,7 @@
   `--app Codex` / `--app Claude` 保持向后兼容，分别匹配 App 与 CLI 两类上下文。
 - **`proxyctl connections` 的人类输出改用目的站点汇总。** 默认输出只按
   目的站点展示数量、候选 App / CLI、路由和链路；每个目的站点下会统计
-  持有进程连接数，例如 `com.antgroup.asp(pid=47283):8`，系统扩展也按普通
+  持有进程连接数，例如 `com.example.net(pid=47283):8`，系统扩展也按普通
   进程展示。人类输出里的上下文显示为 `Claude App` / `Claude CLI` 等可读
   名称，并使用多行布局展示候选、链路、主机和持有进程，避免长字段挤在
   同一行；`--json` 里的 `proxy_owner_connections[]` 仍保留逐条 socket 明细。
@@ -485,7 +519,7 @@ proxyctl doctor  (5/5)  engine=mihomo v1.19.25 mode=proxy port=7890
 
 suggestions (2/3):
   [!] proxy_group.mostly_dead   代理组 proxy-tuic 中 21/21 节点不可达 (100%)
-  [*] subscription.expiring_soon  订阅 5 天内到期 · n2ray.dev
+  [*] subscription.expiring_soon  订阅 5 天内到期 · provider.example
   ...and 1 more (use --json)
 ```
 
@@ -694,7 +728,7 @@ CI 强校验完备性（`tests/unit/test_suggest_explain_completeness.py`）：
 
 ```
 SUBSCRIPTION
-  ✓ expire 2026-08-18 (91d left) · traffic 0.15G/500.00G (0.03%) · n2ray.dev
+  ✓ expire 2026-08-18 (91d left) · traffic 0.15G/500.00G (0.03%) · provider.example
      updated 2m ago
 ```
 
@@ -911,7 +945,7 @@ Env var `PROXYCTL_SUBSCRIPTION_PATH` 覆盖默认契约文件路径（测试用�
 ### Fixed
 
 - 用户插件 ANSI 字面量泄漏到管道：当用户插件（如
-  `~/.config/proxyctl/plugins/sb_private.py`）自己定义 `RED/GREEN/...`
+  `~/.config/proxyctl/plugins/local_plugin.py`）自己定义 `RED/GREEN/...`
   常量时，`set_no_color(True)` 后才加载的插件代码继续吐 ANSI 字面量
   到非 TTY 输出。`core/plugin.py` 在每个插件 import 完后立刻调一次
   `maybe_disable_module_colors`。
@@ -1231,7 +1265,8 @@ Env var `PROXYCTL_SUBSCRIPTION_PATH` 覆盖默认契约文件路径（测试用�
 - `cli.main()` 处理 `--help/-h/help` 后未 return，导致继续落入默认 else
   分支二次调用 `cmd_help()`，help 输出重复两次。
 
-[Unreleased]: https://github.com/crhan/proxyctl/compare/v0.5.8...HEAD
+[Unreleased]: https://github.com/crhan/proxyctl/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/crhan/proxyctl/compare/v0.5.19...v0.6.0
 [0.5.8]: https://github.com/crhan/proxyctl/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/crhan/proxyctl/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/crhan/proxyctl/compare/v0.5.5...v0.5.6

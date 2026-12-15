@@ -364,7 +364,7 @@ def test_capture_route_with_retry_catches_fast_target(monkeypatch):
         calls["n"] += 1
         if calls["n"] < 2:
             return []
-        return [{"metadata": {"host": "yuque.antfin.com"},
+        return [{"metadata": {"host": "wiki.example.org"},
                  "chains": ["DIRECT"], "start": "2026-12-14T10:00:00Z"}]
 
     monkeypatch.setattr(check, "_api_connections", fake_conns)
@@ -372,10 +372,10 @@ def test_capture_route_with_retry_catches_fast_target(monkeypatch):
                         lambda *a, **k: {"found": False})
     monkeypatch.setattr(check, "_test_url",
                         lambda *a, **k: (True, "ok"))
-    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+    target = SimpleNamespace(url="https://wiki.example.org", name="wiki",
                              mode="proxy", timeout=8)
     route = check._capture_route_with_retry("http://x", "s", target,
-                                            "yuque.antfin.com", 7890)
+                                            "wiki.example.org", 7890)
     assert route.get("found") is True
     assert route["group"] == "DIRECT"
 
@@ -389,10 +389,10 @@ def test_capture_route_with_retry_falls_back_to_log(monkeypatch):
                         lambda host, since: {"found": True, "line": "DIRECT",
                                              "group": "DIRECT",
                                              "chain": "DIRECT"})
-    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+    target = SimpleNamespace(url="https://wiki.example.org", name="wiki",
                              mode="proxy", timeout=8)
     route = check._capture_route_with_retry("http://x", "s", target,
-                                            "yuque.antfin.com", 7890)
+                                            "wiki.example.org", 7890)
     assert route.get("found") is True
     assert route["group"] == "DIRECT"
 
@@ -409,10 +409,10 @@ def test_capture_route_with_retry_gives_up_after_attempts(monkeypatch):
     monkeypatch.setattr(check, "_route_from_log",
                         lambda *a, **k: {"found": False})
     monkeypatch.setattr(check, "_test_url", count_probe)
-    target = SimpleNamespace(url="https://yuque.antfin.com", name="yuque",
+    target = SimpleNamespace(url="https://wiki.example.org", name="wiki",
                              mode="proxy", timeout=8)
     route = check._capture_route_with_retry("http://x", "s", target,
-                                            "yuque.antfin.com", 7890,
+                                            "wiki.example.org", 7890,
                                             attempts=2)
     assert route.get("found") is False
     assert probes["n"] == 2
@@ -427,12 +427,12 @@ def test_route_from_log_parses_direct_and_proxy_chains(monkeypatch, tmp_path):
     log = tmp_path / ".config" / "mihomo" / "mihomo.log"
     log.write_text(
         f'time="{now}.123+08:00" level=info msg="[TCP] 127.0.0.1:1 --> old.example.com:443 match Match using proxy[日本1]"\n'
-        f'time="{now}.456+08:00" level=info msg="[TCP] 127.0.0.1:2 --> yuque.antfin.com:443 match DomainSuffix(antfin.com) using DIRECT"\n'
+        f'time="{now}.456+08:00" level=info msg="[TCP] 127.0.0.1:2 --> wiki.example.org:443 match DomainSuffix(example.org) using DIRECT"\n'
         f'time="{now}.789+08:00" level=info msg="[TCP] 127.0.0.1:3 --> github.com:443 match DomainSuffix(github.com) using proxy[新加坡2(TUIC)]"\n',
         encoding="utf-8")
     monkeypatch.setattr(check.os.path, "expanduser", lambda p: str(tmp_path))
     since = _time.time() - 2
-    r = check._route_from_log("yuque.antfin.com", since)
+    r = check._route_from_log("wiki.example.org", since)
     assert r["found"] and r["group"] == "DIRECT" and r["chain"] == "DIRECT"
     r = check._route_from_log("github.com", since)
     assert r["found"] and r["group"] == "proxy"
@@ -453,10 +453,10 @@ def test_test_url_clears_no_proxy_env(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "302", "")
 
     monkeypatch.setattr(check.subprocess, "run", fake_run)
-    monkeypatch.setenv("no_proxy", ".antfin.com,.alipay.com")
-    monkeypatch.setenv("NO_PROXY", ".antfin.com,.alipay.com")
+    monkeypatch.setenv("no_proxy", ".example.org,.example.net")
+    monkeypatch.setenv("NO_PROXY", ".example.org,.example.net")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:7890")
-    ok, _ = check._test_url("https://yuque.antfin.com", "yuque", "proxy", 8)
+    ok, _ = check._test_url("https://wiki.example.org", "wiki", "proxy", 8)
     assert ok
     assert "--proxy" in captured["cmd"]
     env = captured["env"]

@@ -58,7 +58,7 @@ def _test_url(url: str, desc: str, mode: str = "proxy", timeout: int = 8,
     返回 (ok: bool, line: str)，调用方负责 print。
     """
     # no_proxy/NO_PROXY 也必须清：显式 --proxy 时 curl 仍尊重 NO_PROXY，
-    # 内网域名（.antfin.com 等）会绕过代理直连——check 要验证的恰恰是
+    # 内网域名（.example.org 等）会绕过代理直连——check 要验证的恰恰是
     # "走代理时命中 DIRECT 规则"，请求必须真的进引擎。
     env = {k: v for k, v in os.environ.items()
            if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
@@ -958,335 +958,22 @@ def _collect_fail_hints(collector: dict, *, dns_bad: bool, failed: bool) -> list
     return hints
 
 
-def cmd_check(engine, api: str, api_secret: str,
-              config: dict, mode_str: str = "", registry=None):
-    """proxyctl check — 4 阶段全面健康检查。
-
-    --json 模式：丢弃人类打印，收集关键事实到 collector，末尾输出 envelope。
-    """
-    import io as _io_mod
-    import sys as _sys
-    try:
-        from proxyctl.explain import GLOBAL_FLAGS_REF as _gf
-        _flags = _gf()
-        as_json = bool(_flags.get("json"))
-        as_plain = bool(_flags.get("plain"))
-    except Exception:
-        as_json = False
-        as_plain = False
-    if as_json and as_plain:
-        from proxyctl import _io as _pc_io
-        _pc_io.fail("--json 与 --plain 互斥",
-                    hint="选择其一", code=_pc_io.USAGE, cmd="check")
-    collector: dict = {
-        "engine": engine.name,
-        "mode": mode_str,
-        "stages": {
-            "basic": {"daemon_up": False, "pid": "", "uptime": "",
-                      "ports": {"ok": [], "fail": []},
-                      "claude_proxy": None,
-                      "network": {}},
-            "groups": "skipped_in_json_v1",
-            "connectivity": [],
-            "outbound_ip": {},
-            "split_routing": None,
-        },
-    }
-    _real_stdout = _sys.stdout
-    if as_json or as_plain:
-        _sys.stdout = _io_mod.StringIO()
-
-    dns_lock_label = config.get("dns_lock_label", "com.proxyctl.dns-lock")
-    claude_proxy_label = config.get("claude_proxy_label", "com.proxyctl.claude-proxy")
-    sb_dir = config.get("config_dir", f"{HOME}/.config") + "/proxyctl"
-    corp_dns = config.get("corp_dns", {}) or {}
+def _run_targets(targets, ctx, collector, api, api_secret, proxy_port):
     fail = False
-
-    import threading
-
-    # no_proxy 也要清：显式 --proxy 时 curl 仍尊重 NO_PROXY，会让探测绕过引擎
-    env_clean = {k: v for k, v in os.environ.items()
-                 if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
-                                      "no_proxy")}
-
-    # [4/4] 出口 IP 探测：从插件收集到的 probes 决定有哪些出口
-    probes = []
-    if registry is not None:
-        probes = _dedupe_outbound_probes(
-            registry.collect("check_outbound_probes", ctx={}))
-    probe_ips: dict[str, str] = {p.name: "" for p in probes}
-
-    # 临时常量：probes 在端口解析之前启动，所以这里用 config 直接拿
-    _probe_proxy_port = int(config.get("proxy_port", 7890))
-
-    def _make_fetcher(probe):
-        def _run():
-            probe_ips[probe.name] = _fetch_probe(probe, env_clean,
-                                                  proxy_port=_probe_proxy_port)
-        return _run
-
-    ip_threads = [threading.Thread(target=_make_fetcher(p)) for p in probes]
-    for t in ip_threads:
-        t.start()
-
-    # ── 1. 基础状态 ──────────────────────────────────────────────────────────
-    mode = mode_str  # 由调用方传入
-    if mode == "tun":
-        mode_tag = f"{GREEN}tun{NC}"
-    elif mode == "proxy":
-        mode_tag = f"{CYAN}proxy{NC}"
-    else:
-        mode_tag = f"{YELLOW}{mode}{NC}"
-    print(f"{BOLD}[1/4] 基础状态{NC}  {BOLD}{GREEN}{engine.name}{NC} · {mode_tag}")
-
-    # daemon 检测（平台感知）
-    daemon_up = False
-    pid = ""
-    if IS_MACOS:
-        r = subprocess.run(["launchctl", "print", engine.label],
-                           capture_output=True, text=True)
-        pid = next((l.split()[-1] for l in r.stdout.splitlines() if "pid =" in l), "")
-        daemon_up = bool(pid and pid != "0")
-    else:
-        r = subprocess.run(["systemctl", "--user", "show", engine.unit,
-                            "-p", "MainPID", "--value"],
-                           capture_output=True, text=True)
-        pid = r.stdout.strip()
-        daemon_up = bool(pid and pid != "0")
-
-    if daemon_up:
-        r2 = subprocess.run(["ps", "-o", "etime=", "-p", pid],
-                             capture_output=True, text=True)
-        etime = r2.stdout.strip()
-        print(f"  {GREEN}✓{NC} daemon PID {pid}, uptime {etime or '?'}")
-        collector["stages"]["basic"]["daemon_up"] = True
-        collector["stages"]["basic"]["pid"] = pid
-        collector["stages"]["basic"]["uptime"] = etime
-    else:
-        print(f"  {RED}✗{NC} daemon not running — 执行 proxyctl start")
-        collector["stages"]["basic"]["daemon_up"] = False
-        if as_json:
-            _sys.stdout = _real_stdout
-            from proxyctl import _io
-            _io.fail("daemon not running",
-                     hint="proxyctl start",
-                     doc="troubleshooting",
-                     data=collector,
-                     code=_io.ENGINE_DOWN, cmd="check", as_json=True)
-        return
-
-    # 端口检测（proxy 模式不检查 53）— 端口来自 config + api_base
-    from urllib.parse import urlparse
-    proxy_port = int(config.get("proxy_port", 7890))
-    api_port = urlparse(api).port or 9090
-    check_ports = [(proxy_port, "proxy", "127.0.0.1"), (api_port, "api", "127.0.0.1")]
-    if mode in ("tun", "mixed"):
-        from proxyctl.core.dns import independent_dns_listener
-        host, port = independent_dns_listener(mode, engine) or ("127.0.0.1", 53)
-        check_ports.insert(0, (port, "dns", host))
-    ok_ports, fail_ports = [], []
-    for port, desc, host in check_ports:
-        if _port_listening(port, host):
-            ok_ports.append(f"{desc}:{port}")
-        else:
-            fail_ports.append(f"{desc}:{port}")
-            fail = True
-
-    # claude-proxy（仅 macOS）
-    cp_status = ""
-    if IS_MACOS:
-        cp_label = f"system/{claude_proxy_label}"
-        r = subprocess.run(["sudo", "launchctl", "print", cp_label], capture_output=True)
-        cp_found = r.returncode == 0
-        # fallback：兼容 sb 遗留 label
-        if not cp_found and claude_proxy_label != "com.singbox.claude-proxy":
-            r = subprocess.run(["sudo", "launchctl", "print",
-                                "system/com.singbox.claude-proxy"], capture_output=True)
-            cp_found = r.returncode == 0
-        if cp_found:
-            cp_status = (f"{GREEN}claude-proxy✓{NC}" if _port_listening(7891)
-                         else f"{YELLOW}claude-proxy(no-port){NC}")
-        else:
-            cp_status = f"{YELLOW}claude-proxy✗{NC}"
-
-    if ok_ports:
-        parts = f"  {GREEN}✓{NC} ports: {' '.join(ok_ports)}"
-        if cp_status:
-            parts += f"  {cp_status}"
-        print(parts)
-    if fail_ports:
-        parts = f"  {RED}✗{NC} missing: {' '.join(fail_ports)}"
-        if cp_status and not ok_ports:
-            parts += f"  {cp_status}"
-        print(parts)
-    collector["stages"]["basic"]["ports"]["ok"] = ok_ports
-    collector["stages"]["basic"]["ports"]["fail"] = fail_ports
-    collector["stages"]["basic"]["claude_proxy"] = bool(cp_status and "✓" in cp_status) \
-                                                    if IS_MACOS else None
-
-    # 网络环境状态行
-    if IS_MACOS:
-        en0_r = subprocess.run(["ifconfig", "en0"], capture_output=True, text=True)
-        en0_addr = next((l.split()[1] for l in en0_r.stdout.splitlines()
-                         if l.strip().startswith("inet ") and len(l.split()) >= 2), "")
-    else:
-        # Linux：获取默认出口 IP
-        en0_addr = ""
-        r_route = subprocess.run(["ip", "route", "show", "default"],
-                                 capture_output=True, text=True)
-        default_iface = ""
-        for i, tok in enumerate(r_route.stdout.split()):
-            if tok == "dev" and i + 1 < len(r_route.stdout.split()):
-                default_iface = r_route.stdout.split()[i + 1]
-                break
-        if default_iface:
-            r_ip = subprocess.run(["ip", "-4", "addr", "show", default_iface],
-                                  capture_output=True, text=True)
-            for line in r_ip.stdout.splitlines():
-                if "inet " in line:
-                    en0_addr = line.split()[1].split("/")[0]
-                    break
-    # 企业网络检测：仅当配置了 corp_dns.server 时启用
-    corp_net = False
-    corp_via = ""
-    corp_server = corp_dns.get("server", "")
-    corp_test_domain = corp_dns.get("test_domain", "")
-    corp_prefix = corp_dns.get("ip_prefix", "")  # 如 "30." "10.0."
-
-    if corp_server and corp_prefix:
-        # 检测是否在企业网络中（通过 IP 前缀匹配）
-        if en0_addr.startswith(corp_prefix):
-            corp_net = True
-            corp_via = f"直连({en0_addr})"
-        elif IS_MACOS:
-            r2 = subprocess.run(["ifconfig", "-l"], capture_output=True, text=True)
-            for iface in r2.stdout.split():
-                if not iface.startswith("utun"):
-                    continue
-                ri = subprocess.run(["ifconfig", iface], capture_output=True, text=True)
-                for line in ri.stdout.splitlines():
-                    if f"inet {corp_prefix}" in line:
-                        parts = line.split()
-                        if len(parts) >= 2:
-                            corp_net = True
-                            corp_via = f"VPN({iface},{parts[1]})"
-                            break
-                if corp_net:
-                    break
-
-    infra = corp_via if corp_net else f"{YELLOW}no-corp{NC}"
-
-    # DNS：仅在 tun/mixed 模式下检查系统 DNS 是否指向 127.0.0.1
-    dns_hijack = mode in ("tun", "mixed")
-    dns_bad = False
-
-    if dns_hijack and IS_MACOS:
-        r3 = subprocess.run(["scutil", "--dns"], capture_output=True, text=True)
-        sys_dns = ""
-        for line in r3.stdout.splitlines():
-            if "nameserver[0]" in line:
-                sys_dns = line.split()[-1]
-                break
-        if sys_dns == "127.0.0.1":
-            infra += "  DNS✓"
-        else:
-            infra += f"  {RED}DNS→{sys_dns or '?'}{NC}"
-            dns_bad = True
-            fail = True
-    elif dns_hijack:
-        infra += f"  {YELLOW}DNS(需手动检查){NC}"
-    else:
-        infra += "  DNS(proxy模式)"
-
-    # dns-lock 看门狗状态 — 任何模式下都重要（这是观察 watchdog 是否在跑的关键指标）
-    if IS_MACOS:
-        r4 = subprocess.run(["launchctl", "print", f"system/{dns_lock_label}"],
-                            capture_output=True)
-        # fallback：兼容 sb 时代的 com.singbox.dns-lock label
-        lock_ok = r4.returncode == 0
-        if not lock_ok and dns_lock_label != "com.singbox.dns-lock":
-            r4b = subprocess.run(["launchctl", "print",
-                                  "system/com.singbox.dns-lock"],
-                                 capture_output=True)
-            lock_ok = r4b.returncode == 0
-        infra += ("  lock✓" if lock_ok else f"  {YELLOW}no-lock{NC}")
-
-    # 最近 watchdog tuic-recover/tuic-stuck 时间（昨天加的观察点）
-    for log_path in (f"{sb_dir}/dns-watchdog.log",
-                      f"{HOME}/.config/sing-box/dns-watchdog.log"):
-        if os.path.isfile(log_path):
-            try:
-                for line in reversed(open(log_path).readlines()):
-                    if "[tuic-recover]" in line or "[tuic-stuck]" in line:
-                        ts = " ".join(line.split()[:2])
-                        infra += f"  {CYAN}last-recover:{ts}{NC}"
-                        break
-                else:
-                    continue
-                break
-            except (OSError, ValueError):
-                pass
-    print(f"  {infra}")
-    collector["stages"]["basic"]["network"] = {
-        "en0": en0_addr, "corp_net": corp_net, "corp_via": corp_via,
-        "dns_bad": dns_bad, "mode_dns_hijack": dns_hijack,
-    }
-
-    # ── 2. 代理组 ─────────────────────────────────────────────────────────────
-    print(f"{BOLD}[2/4] 代理组{NC}")
-    groups = []
-    if registry is not None:
-        groups = registry.collect("check_groups")
-    groups = _merge_check_groups(
-        groups,
-        _rule_target_groups_from_config(getattr(engine, "config_file", "")),
-    )
-    groups_data: list = []
-    _proxy_groups_section(api, api_secret, groups=groups,
-                          collect_into=groups_data if as_json else None)
-    if as_json:
-        collector["stages"]["groups"] = groups_data
-
-    # 任何组 ≥70% 节点挂掉的全局判定（不限于 check_groups 显示的组）
-    # 与 doctor 的 proxy_group.mostly_dead suggestion 共用底层规则。
-    from proxyctl import suggest_rules as _sr
-    proxies_payload = _sr.fetch_proxies(api, api_secret, timeout=1.0)
-    dead_groups = _sr.proxy_group_rules(proxies_payload)
-    if dead_groups:
-        for s in dead_groups:
-            ev = s.get("evidence") or {}
-            print(f"  {RED}✗{NC} {ev.get('group_name','?')}: "
-                  f"{ev.get('dead_count')}/{ev.get('total_count')} 节点不可达 "
-                  f"({ev.get('dead_pct_at_check')}%)")
-        fail = True
-    collector["stages"]["dead_groups"] = [
-        {"name": (s.get("evidence") or {}).get("group_name"),
-         "dead_count": (s.get("evidence") or {}).get("dead_count"),
-         "total_count": (s.get("evidence") or {}).get("total_count"),
-         "dead_pct": (s.get("evidence") or {}).get("dead_pct_at_check")}
-        for s in dead_groups
-    ]
-
-    # ── 3. 连通性 ─────────────────────────────────────────────────────────────
-    # 从所有插件收集 check_targets。corp-network 等内置插件根据 ctx.corp_net 决定是否启用。
-    ctx = {"corp_net": corp_net, "mode": mode, "engine": engine.name}
-    targets = []
-    if registry is not None:
-        targets = _dedupe_check_targets(
-            registry.collect("check_targets", ctx=ctx))
-
     # 应用 only_when 过滤
     def _target_enabled(t):
         if not getattr(t, "only_when", None):
             return True
         try:
             return bool(t.only_when(ctx))
-        except Exception:
-            return True
+        except Exception as exc:
+            import sys
+            print(f"Skipping {t.name}: {exc}", file=sys.stderr)
+            return False
     targets = [t for t in targets if _target_enabled(t)]
 
-    # [3/4] 连通性：每个测试完成立刻打印，不等其他测试
-    print(f"{BOLD}[3/4] 连通性{NC}")
+    # 连通性：每个测试完成立刻打印，不等其他测试
+    print(f"{BOLD}连通性{NC}")
 
     if not targets:
         print(f"  {YELLOW}—{NC} 无连通性测试项（请在 ~/.config/proxyctl/plugins/ "
@@ -1394,6 +1081,271 @@ def cmd_check(engine, api: str, api_secret: str,
                     "ok": bool(ok),
                     "message": _strip_ansi(line),
                 })
+    return fail
+
+
+def check_plugin(plugin, ctx, api, secret, flags):
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from proxyctl import _io
+    result = {"plugin": plugin.name, "extensions": ctx["extensions"],
+              "stages": {"connectivity": []}}
+    try:
+        with redirect_stdout(StringIO()) as output:
+            targets = plugin.check_targets(ctx)
+            failed = _run_targets(targets, ctx, result, api, secret,
+                                  int(ctx["config"].get("proxy_port", 7890)))
+    except Exception as exc:
+        _io.fail(str(exc), cmd="check", code=_io.CONFIG_ERR, as_json=flags.get("json"))
+    rows = result["stages"]["connectivity"]
+    if not rows:
+        _io.fail("No applicable targets", data=result, cmd="check",
+                 code=_io.GENERIC, as_json=flags.get("json"))
+    if flags.get("json"):
+        _io.emit_json(_io.envelope("check", data=result, ok=not failed, code=int(failed)))
+    elif flags.get("plain"):
+        _io.emit_tsv(rows, cols=["name", "ok", "message"])
+    else:
+        print(output.getvalue(), end="")
+    if failed:
+        raise SystemExit(_io.GENERIC)
+
+
+def cmd_check(engine, api: str, api_secret: str,
+              config: dict, mode_str: str = "", registry=None):
+    """proxyctl check — 4 阶段全面健康检查。
+
+    --json 模式：丢弃人类打印，收集关键事实到 collector，末尾输出 envelope。
+    """
+    import io as _io_mod
+    import sys as _sys
+    try:
+        from proxyctl.explain import GLOBAL_FLAGS_REF as _gf
+        _flags = _gf()
+        as_json = bool(_flags.get("json"))
+        as_plain = bool(_flags.get("plain"))
+    except Exception:
+        as_json = False
+        as_plain = False
+    if as_json and as_plain:
+        from proxyctl import _io as _pc_io
+        _pc_io.fail("--json 与 --plain 互斥",
+                    hint="选择其一", code=_pc_io.USAGE, cmd="check")
+    collector: dict = {
+        "engine": engine.name,
+        "mode": mode_str,
+        "stages": {
+            "basic": {"daemon_up": False, "pid": "", "uptime": "",
+                      "ports": {"ok": [], "fail": []},
+                      "network": {}},
+            "groups": "skipped_in_json_v1",
+            "connectivity": [],
+            "outbound_ip": {},
+            "split_routing": None,
+        },
+    }
+    _real_stdout = _sys.stdout
+    if as_json or as_plain:
+        _sys.stdout = _io_mod.StringIO()
+
+    dns_lock_label = config.get("dns_lock_label", "com.proxyctl.dns-lock")
+    sb_dir = config.get("config_dir", f"{HOME}/.config") + "/proxyctl"
+    ctx = {"mode": mode_str, "engine": engine.name, "config": config}
+    if registry is not None:
+        ctx = registry.diagnostic_snapshot(ctx, fresh=True)
+        collector["snapshot_version"] = ctx.get("version")
+    collector["extensions"] = ctx.get("extensions", {})
+    fail = False
+
+    import threading
+
+    # no_proxy 也要清：显式 --proxy 时 curl 仍尊重 NO_PROXY，会让探测绕过引擎
+    env_clean = {k: v for k, v in os.environ.items()
+                 if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
+                                      "no_proxy")}
+
+    # [4/4] 出口 IP 探测：从插件收集到的 probes 决定有哪些出口
+    probes = []
+    if registry is not None:
+        probes = _dedupe_outbound_probes(
+            registry.collect("check_outbound_probes", ctx=ctx))
+    probe_ips: dict[str, str] = {p.name: "" for p in probes}
+
+    # 临时常量：probes 在端口解析之前启动，所以这里用 config 直接拿
+    _probe_proxy_port = int(config.get("proxy_port", 7890))
+
+    def _make_fetcher(probe):
+        def _run():
+            probe_ips[probe.name] = _fetch_probe(probe, env_clean,
+                                                  proxy_port=_probe_proxy_port)
+        return _run
+
+    ip_threads = [threading.Thread(target=_make_fetcher(p)) for p in probes]
+    for t in ip_threads:
+        t.start()
+
+    # ── 1. 基础状态 ──────────────────────────────────────────────────────────
+    mode = mode_str  # 由调用方传入
+    if mode == "tun":
+        mode_tag = f"{GREEN}tun{NC}"
+    elif mode == "proxy":
+        mode_tag = f"{CYAN}proxy{NC}"
+    else:
+        mode_tag = f"{YELLOW}{mode}{NC}"
+    print(f"{BOLD}[1/4] 基础状态{NC}  {BOLD}{GREEN}{engine.name}{NC} · {mode_tag}")
+
+    # daemon 检测（平台感知）
+    daemon_up = False
+    pid = ""
+    if IS_MACOS:
+        r = subprocess.run(["launchctl", "print", engine.label],
+                           capture_output=True, text=True)
+        pid = next((l.split()[-1] for l in r.stdout.splitlines() if "pid =" in l), "")
+        daemon_up = bool(pid and pid != "0")
+    else:
+        r = subprocess.run(["systemctl", "--user", "show", engine.unit,
+                            "-p", "MainPID", "--value"],
+                           capture_output=True, text=True)
+        pid = r.stdout.strip()
+        daemon_up = bool(pid and pid != "0")
+
+    if daemon_up:
+        r2 = subprocess.run(["ps", "-o", "etime=", "-p", pid],
+                             capture_output=True, text=True)
+        etime = r2.stdout.strip()
+        print(f"  {GREEN}✓{NC} daemon PID {pid}, uptime {etime or '?'}")
+        collector["stages"]["basic"]["daemon_up"] = True
+        collector["stages"]["basic"]["pid"] = pid
+        collector["stages"]["basic"]["uptime"] = etime
+    else:
+        print(f"  {RED}✗{NC} daemon not running — 执行 proxyctl start")
+        collector["stages"]["basic"]["daemon_up"] = False
+        if as_json:
+            _sys.stdout = _real_stdout
+            from proxyctl import _io
+            _io.fail("daemon not running",
+                     hint="proxyctl start",
+                     doc="troubleshooting",
+                     data=collector,
+                     code=_io.ENGINE_DOWN, cmd="check", as_json=True)
+        return
+
+    # 端口检测（proxy 模式不检查 53）— 端口来自 config + api_base
+    from urllib.parse import urlparse
+    proxy_port = int(config.get("proxy_port", 7890))
+    api_port = urlparse(api).port or 9090
+    check_ports = [(proxy_port, "proxy", "127.0.0.1"), (api_port, "api", "127.0.0.1")]
+    if mode in ("tun", "mixed"):
+        from proxyctl.core.dns import independent_dns_listener
+        host, port = independent_dns_listener(mode, engine) or ("127.0.0.1", 53)
+        check_ports.insert(0, (port, "dns", host))
+    ok_ports, fail_ports = [], []
+    for port, desc, host in check_ports:
+        if _port_listening(port, host):
+            ok_ports.append(f"{desc}:{port}")
+        else:
+            fail_ports.append(f"{desc}:{port}")
+            fail = True
+
+    from proxyctl.status import _daemon_states
+    daemons = _daemon_states(config.get("extra_daemons"))
+    collector["stages"]["basic"]["daemons"] = daemons
+    daemon_status = " ".join(name + ("✓" if state["running"] and
+                              state["listening"] is not False else "✗")
+                             for name, state in daemons.items())
+
+    if ok_ports:
+        parts = f"  {GREEN}✓{NC} ports: {' '.join(ok_ports)}"
+        if daemon_status:
+            parts += f"  {daemon_status}"
+        print(parts)
+    if fail_ports:
+        parts = f"  {RED}✗{NC} missing: {' '.join(fail_ports)}"
+        if daemon_status and not ok_ports:
+            parts += f"  {daemon_status}"
+        print(parts)
+    collector["stages"]["basic"]["ports"]["ok"] = ok_ports
+    collector["stages"]["basic"]["ports"]["fail"] = fail_ports
+
+    infra = "网络"
+
+    # DNS：仅在 tun/mixed 模式下检查系统 DNS 是否指向 127.0.0.1
+    dns_hijack = mode in ("tun", "mixed")
+    dns_bad = False
+
+    if dns_hijack and IS_MACOS:
+        r3 = subprocess.run(["scutil", "--dns"], capture_output=True, text=True)
+        sys_dns = ""
+        for line in r3.stdout.splitlines():
+            if "nameserver[0]" in line:
+                sys_dns = line.split()[-1]
+                break
+        if sys_dns == "127.0.0.1":
+            infra += "  DNS✓"
+        else:
+            infra += f"  {RED}DNS→{sys_dns or '?'}{NC}"
+            dns_bad = True
+            fail = True
+    elif dns_hijack:
+        infra += f"  {YELLOW}DNS(需手动检查){NC}"
+    else:
+        infra += "  DNS(proxy模式)"
+
+    # dns-lock 看门狗状态 — 任何模式下都重要（这是观察 watchdog 是否在跑的关键指标）
+    if IS_MACOS:
+        r4 = subprocess.run(["launchctl", "print", f"system/{dns_lock_label}"],
+                            capture_output=True)
+        lock_ok = r4.returncode == 0
+        infra += ("  lock✓" if lock_ok else f"  {YELLOW}no-lock{NC}")
+
+    print(f"  {infra}")
+    collector["stages"]["basic"]["network"] = {
+        "dns_bad": dns_bad, "mode_dns_hijack": dns_hijack,
+    }
+
+    # ── 2. 代理组 ─────────────────────────────────────────────────────────────
+    print(f"{BOLD}[2/4] 代理组{NC}")
+    groups = []
+    if registry is not None:
+        groups = registry.collect("check_groups")
+    groups = _merge_check_groups(
+        groups,
+        _rule_target_groups_from_config(getattr(engine, "config_file", "")),
+    )
+    groups_data: list = []
+    _proxy_groups_section(api, api_secret, groups=groups,
+                          collect_into=groups_data if as_json else None)
+    if as_json:
+        collector["stages"]["groups"] = groups_data
+
+    # 任何组 ≥70% 节点挂掉的全局判定（不限于 check_groups 显示的组）
+    # 与 doctor 的 proxy_group.mostly_dead suggestion 共用底层规则。
+    from proxyctl import suggest_rules as _sr
+    proxies_payload = _sr.fetch_proxies(api, api_secret, timeout=1.0)
+    dead_groups = _sr.proxy_group_rules(proxies_payload)
+    if dead_groups:
+        for s in dead_groups:
+            ev = s.get("evidence") or {}
+            print(f"  {RED}✗{NC} {ev.get('group_name','?')}: "
+                  f"{ev.get('dead_count')}/{ev.get('total_count')} 节点不可达 "
+                  f"({ev.get('dead_pct_at_check')}%)")
+        fail = True
+    collector["stages"]["dead_groups"] = [
+        {"name": (s.get("evidence") or {}).get("group_name"),
+         "dead_count": (s.get("evidence") or {}).get("dead_count"),
+         "total_count": (s.get("evidence") or {}).get("total_count"),
+         "dead_pct": (s.get("evidence") or {}).get("dead_pct_at_check")}
+        for s in dead_groups
+    ]
+
+    # ── 3. 连通性 ─────────────────────────────────────────────────────────────
+    ctx["mode"] = mode
+    targets = []
+    if registry is not None:
+        targets = _dedupe_check_targets(
+            registry.collect("check_targets", ctx=ctx))
+
+    fail = _run_targets(targets, ctx, collector, api, api_secret, proxy_port) or fail
 
     # [4/4] 出口 IP：等 IP 线程结束并展示每个 probe 的结果
     print(f"{BOLD}[4/4] 出口 IP{NC}")

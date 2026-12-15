@@ -126,7 +126,9 @@ def test_registry_register_and_collect():
 def test_registry_collect_set_dedup():
     reg = PluginRegistry()
     reg.register(_Echo())
-    reg.register(_Echo())   # 同样的集合两次
+    other = _Echo()
+    other.name = "other"
+    reg.register(other)
     assert reg.collect_set("audit_skip_hosts") == {"a.com", "b.com"}
 
 
@@ -274,7 +276,7 @@ def test_load_user_empty_name_warns_but_loads(tmp_path: Path, capsys):
 def test_load_user_strips_plugin_ansi_when_no_color(tmp_path: Path):
     """关色态下加载用户插件，插件自定义的 ANSI 常量应被抹空。
 
-    回归 0.3.1：sb_private.py 这类插件自己定义 RED/GREEN/NC 时，
+    回归 0.3.1：local_plugin.py 这类插件自己定义 RED/GREEN/NC 时，
     set_no_color(True) 之后加载的它会继续吐 \\033[...] 字面量到管道输出。
     """
     from proxyctl import _io

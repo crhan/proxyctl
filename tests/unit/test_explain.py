@@ -34,7 +34,7 @@ def test_topics_registered():
     """所有一级 topic 必须存在。"""
     for name in ("rules", "nodes", "config", "dns", "engine",
                  "troubleshooting", "exit-codes", "agent",
-                 "ports", "extra-daemons", "env", "corp-dns", "plugins"):
+                 "ports", "extra-daemons", "env", "plugins"):
         assert name in explain.TOPICS
 
 

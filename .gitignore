@@ -50,8 +50,7 @@ subscription-update.log
 
 # 订阅文件（包含私有 URL）
 subscription.yaml
-mitang-subscription.yaml
-n2ray-subscription.yaml
+*-subscription.yaml
 
 # UI 构建产物（可选，源文件可能在其他地方）
 ui/_nuxt/

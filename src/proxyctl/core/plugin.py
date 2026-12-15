@@ -27,6 +27,21 @@ from typing import Any, Callable, Optional
 # ── Hook 数据类 ──────────────────────────────────────────────────────────────
 
 @dataclass
+class Recovery:
+    """Trusted local operation. Resource and desired value must be stable and public."""
+    resource: str
+    desired: str
+    apply: Callable[[], None]
+    verify: Callable[[], bool]
+    requires_sudo: bool = False
+
+    def describe(self):
+        return {"action": "plugin", "target": self.resource,
+                "summary": f"{self.resource} → {self.desired}",
+                "requires_sudo": self.requires_sudo, "side_effects": ["system"]}
+
+
+@dataclass
 class CheckTarget:
     """连通性检查项（check 命令第 3 阶段）。
 
@@ -71,7 +86,7 @@ class StatusSection:
 
 @dataclass
 class DnsHook:
-    """DNS activate/deactivate 时的额外动作（如劫持 AnyConnect 条目）。"""
+    """DNS activate/deactivate 时的额外动作。"""
     name: str
     activate: Optional[Callable[[dict], None]] = None     # ctx -> None
     deactivate: Optional[Callable[[dict], None]] = None
@@ -87,11 +102,7 @@ class RouteHook:
 
 @dataclass
 class WatchdogLayer:
-    """dns-watchdog 的附加检查层（如 TUIC 健康检测）。
-
-    script_snippet 会被 watchdog 主脚本 source 进来，因此变量命名要避免冲突。
-    用 layer 前缀（layer_xxx_var）规避。
-    """
+    """Deprecated declaration only. Shell snippets are not executed by the registry."""
     name: str
     script_snippet: str
 
@@ -109,9 +120,28 @@ class Plugin:
         self.config = config or {}
 
     # ── 生命周期钩子（接收 ctx，无返回值）─────────────────────────────────
+    def observe(self, ctx: dict) -> dict:
+        """Return JSON facts for one invocation, keyed by plugin name."""
+        return {}
+
+    def before_trace(self, ctx: dict) -> str | None:
+        """Return a reason to stop all active probes, or None to continue."""
+        return None
+
     def on_start(self, ctx: dict) -> None: pass
     def on_stop(self, ctx: dict) -> None: pass
     def on_recover(self, ctx: dict) -> None: pass
+
+    def on_network(self, ctx: dict) -> None:
+        """Handle startup, network or periodic events in the user session."""
+
+    def scenarios(self):
+        """Offline (domain, facts, expect_denial) cases."""
+        return []
+
+    def plan_recovery(self, ctx: dict) -> list[Recovery]:
+        """Read-only proposals for an explicit scoped recovery."""
+        return []
 
     # ── 检查项扩展 ────────────────────────────────────────────────────────
     def check_groups(self) -> list[str]:
@@ -153,7 +183,7 @@ class Plugin:
 
 def _apply_color_policy(modname: str) -> None:
     """插件模块加载后立刻调用：若当前是关色态，把模块自定义的 RED/GREEN/...
-    常量抹空。解决用户插件（如 sb_private.py）在 cli.main() 的 set_no_color
+    常量抹空。解决用户插件（如 local_plugin.py）在 cli.main() 的 set_no_color
     之后加载，导致硬编码 ANSI 字面量泄漏到管道输出的问题。"""
     try:
         from proxyctl import _io
@@ -169,11 +199,71 @@ class PluginRegistry:
     """插件注册中心。负责发现、加载、调用。"""
 
     def __init__(self):
+        self.state_dir = None
         self.plugins: list[Plugin] = []
         self.errors: list[tuple[str, str]] = []  # (source, error_msg) 加载期错误
 
     def register(self, plugin: Plugin) -> None:
+        if plugin.name and any(p.name == plugin.name for p in self.plugins):
+            raise ValueError(f"duplicate plugin id: {plugin.name}")
         self.plugins.append(plugin)
+
+    def diagnostic_snapshot(self, ctx, fresh=False):
+        if not self.state_dir:
+            return self.snapshot(ctx)
+        from .network import shared_snapshot
+        return shared_snapshot(self, ctx, self.state_dir, fresh)
+
+    def snapshot(self, ctx: dict) -> dict:
+        import json
+        import time
+        facts = {}
+        for plugin in self.plugins:
+            if type(plugin).observe is Plugin.observe:
+                continue
+            try:
+                value = plugin.observe(dict(ctx))
+                if not isinstance(value, dict):
+                    raise TypeError("observe must return a dict")
+                json.dumps(value, allow_nan=False)
+                facts[plugin.name] = {"data": value}
+            except Exception as exc:
+                facts[plugin.name] = {"error": _fmt_err(exc)}
+        return dict(ctx, extensions=facts, observed_at=time.time())
+
+    def recovery(self, name, ctx):
+        snapshot = self.snapshot(ctx)
+        selected, claims = {}, {}
+        for plugin in self.plugins:
+            if type(plugin).plan_recovery is Plugin.plan_recovery:
+                continue
+            if "error" in snapshot["extensions"].get(plugin.name, {}):
+                raise ValueError(f"{plugin.name}: observation failed")
+            for op in plugin.plan_recovery(snapshot):
+                prior = claims.setdefault(op.resource, (plugin.name, op.desired))
+                if prior[1] != op.desired:
+                    raise ValueError(f"{op.resource}: conflict {prior[0]} / {plugin.name}")
+                if plugin.name == name:
+                    selected.setdefault(op.resource, op)
+        return selected
+
+    def trace_denial(self, ctx: dict) -> str | None:
+        required = set(ctx["config"].get("required_trace_plugins", []))
+        available = {p.name for p in self.plugins if type(p).before_trace is not Plugin.before_trace}
+        if required - available:
+            return "Missing trace guard: " + ", ".join(sorted(required - available))
+        for plugin in self.plugins:
+            if plugin.name not in available:
+                continue
+            if "error" in ctx["extensions"].get(plugin.name, {}):
+                return f"{plugin.name}: observation failed"
+            try:
+                reason = plugin.before_trace(ctx)
+                if reason is not None:
+                    return f"{plugin.name}: {reason}"
+            except Exception as exc:
+                return f"{plugin.name}: {_fmt_err(exc)}"
+        return None
 
     def load_builtin(self, config: dict) -> None:
         """加载 src/proxyctl/builtin_plugins/ 下的所有内置插件。"""

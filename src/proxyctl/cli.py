@@ -279,11 +279,26 @@ def load_plugins(config: dict):
     用户插件目录：~/.config/proxyctl/plugins/*.py
     """
     from proxyctl.core.plugin import build_registry
-    return build_registry(config, USER_PLUGIN_DIR)
+    registry = build_registry(config, USER_PLUGIN_DIR)
+    registry.state_dir = os.path.expanduser("~/.local/state/proxyctl")
+    return registry
 
 
 def cmd_plugins(registry):
     """proxyctl plugins — 显示已加载插件 + 加载期错误。"""
+    from proxyctl.core.plugin import Plugin
+    if GLOBAL_FLAGS.get("json"):
+        names = ("observe", "before_trace", "scenarios", "on_network", "check_groups", "check_targets",
+                 "check_outbound_probes", "status_sections", "route_hooks",
+                 "dns_hooks", "on_start", "on_stop", "on_recover", "plan_recovery",
+                 "audit_skip_hosts", "audit_known_proxy_kw")
+        rows = [{"name": p.name, "module": type(p).__module__,
+                 "hooks": [name for name in names
+                           if getattr(type(p), name) is not getattr(Plugin, name)]}
+                for p in registry.plugins]
+        _io.emit_json(_io.envelope("plugins", data={"api_version": 1, "plugins": rows,
+                      "errors": registry.errors, "directory": USER_PLUGIN_DIR}))
+        return
     print(f"{BOLD}插件列表{NC}  (内置 + ~/.config/proxyctl/plugins/)")
     if not registry.plugins and not registry.errors:
         print(f"  {YELLOW}—{NC} 无已加载插件")
@@ -292,7 +307,8 @@ def cmd_plugins(registry):
         hook_names = [
             "check_groups", "check_targets", "check_outbound_probes",
             "dns_hooks", "route_hooks", "status_sections",
-            "watchdog_layers", "audit_skip_hosts", "audit_known_proxy_kw",
+            "observe", "before_trace", "on_network", "scenarios", "on_start", "on_stop", "on_recover", "plan_recovery",
+            "audit_skip_hosts", "audit_known_proxy_kw",
         ]
         active = []
         for h in hook_names:
@@ -535,39 +551,19 @@ def get_primary_resolver() -> str:
 
 # ── DNS 联动 ─────────────────────────────────────────────────────────────────
 
-def dns_activate(config: dict):
-    """设置系统 DNS → 127.0.0.1（三层防线）。
+def _dns_hooks(config, action):
+    registry = load_plugins(config)
+    ctx = registry.snapshot({"config": config, "phase": action})
+    _apply_hooks(registry, ctx, action, "dns_hooks")
 
-    Args:
-        config: 全局配置字典，层 2 的 domain fallback 从 corp_dns.domain 读取
-    """
+
+def dns_activate(config: dict):
+    """Apply service DNS and registered platform integrations."""
     # 层 1: networksetup 对抗 DHCP
     for svc in list_network_services():
         run(["networksetup", "-setdnsservers", svc, "127.0.0.1"])
 
-    # 层 2: 劫持 AnyConnect 自己的 DNS 条目
-    ac_key = "State:/Network/Service/com.cisco.anyconnect/DNS"
-    r = subprocess.run(["sudo", "scutil"], input=f"show {ac_key}\n",
-                       capture_output=True, text=True)
-    if "ServerAddresses" in r.stdout:
-        domain = search_order = ""
-        for line in r.stdout.splitlines():
-            if "DomainName" in line and ":" in line and not domain:
-                domain = line.split(":", 1)[1].strip()
-            elif "SearchOrder" in line and ":" in line and not search_order:
-                search_order = line.split(":", 1)[1].strip()
-        corp = config.get("corp_dns", {}) or {}
-        domain = domain or corp.get("domain", "") or "example.com"
-        search_order = search_order or "1"
-        scutil_exec(
-            f"d.init\n"
-            f"d.add DomainName {domain}\n"
-            f"d.add SearchDomains * {domain}\n"
-            f"d.add SearchOrder # {search_order}\n"
-            f"d.add ServerAddresses * 127.0.0.1\n"
-            f"d.add SupplementalMatchDomains * \"\" {domain}\n"
-            f"set {ac_key}\n"
-        )
+    _dns_hooks(config, "activate")
 
     # 层 3: scutil 兜底 order:0
     scutil_exec(
@@ -582,15 +578,7 @@ def dns_activate(config: dict):
 
 
 def dns_deactivate(config: dict):
-    """还原系统 DNS（清除三层注入）。
-
-    静态 IP 和 DHCP 环境均安全：层 1 仅清除手动 DNS 设置，
-    不影响静态配置中已有的 DNS；层 3 根据 corp_dns 配置决定
-    还原为企业 DNS 或直接移除 AnyConnect key。
-
-    Args:
-        config: 全局配置字典，corp_dns.server 用于 AnyConnect DNS 还原
-    """
+    """Restore service DNS and registered platform integrations."""
     # 层 1: 清空手动 DNS（networksetup -setdnsservers <svc> empty
     # 效果：移除手动覆盖，恢复为网络服务自身的 DNS 来源——DHCP 或静态配置均可）
     for svc in list_network_services():
@@ -599,35 +587,7 @@ def dns_deactivate(config: dict):
     # 层 2: 删除 scutil 兜底 resolver
     scutil_exec("remove State:/Network/Service/proxyctl-dns-override/DNS\n")
 
-    # 层 3: 还原 AnyConnect DNS key（如果还指向 127.0.0.1）
-    ac_key = "State:/Network/Service/com.cisco.anyconnect/DNS"
-    r = subprocess.run(["sudo", "scutil"], input=f"show {ac_key}\n",
-                       capture_output=True, text=True)
-    addr = ""
-    for line in r.stdout.splitlines():
-        if "0 :" in line:
-            addr = line.split(":", 1)[1].strip()
-            break
-    if addr == "127.0.0.1":
-        corp = config.get("corp_dns", {}) or {}
-        corp_server = corp.get("server", "")
-        if corp_server:
-            # 有企业 DNS 配置：还原为企业 DNS 地址
-            corp_v6 = corp.get("server_v6", "")
-            corp_domain = corp.get("domain", "") or "example.com"
-            addrs = f"{corp_server} {corp_v6}" if corp_v6 else corp_server
-            scutil_exec(
-                "d.init\n"
-                f"d.add ServerAddresses * {addrs}\n"
-                f"d.add DomainName {corp_domain}\n"
-                f"d.add SearchDomains * {corp_domain}\n"
-                "d.add SearchOrder # 1\n"
-                f"d.add SupplementalMatchDomains * \"\" {corp_domain}\n"
-                f"set {ac_key}\n"
-            )
-        else:
-            # 无企业 DNS 配置：直接移除 key，vpnagentd 重连时会自动重建
-            scutil_exec(f"remove {ac_key}\n")
+    _dns_hooks(config, "deactivate")
 
     run(["dscacheutil", "-flushcache"], sudo=True)
     run(["killall", "-HUP", "mDNSResponder"], sudo=True)
@@ -693,6 +653,15 @@ def _wait_ready(backend: Backend):
 # ── 路由钩子调度 ──────────────────────────────────────────────────────────────
 
 def _apply_route_hooks(registry, ctx: dict, action: str) -> None:
+    if registry is None:
+        return
+    ctx = registry.snapshot(ctx)
+    _apply_hooks(registry, ctx, action, "route_hooks")
+    if ctx["phase"] in ("start", "stop", "restart"):
+        registry.invoke("on_stop" if action == "deactivate" else "on_start", ctx)
+
+
+def _apply_hooks(registry, ctx, action, kind):
     """调度所有插件的 RouteHook。action ∈ {'activate', 'deactivate'}。
 
     单个 hook 失败只打 warning，不中断主流程——路由注入是辅助优化，
@@ -700,7 +669,7 @@ def _apply_route_hooks(registry, ctx: dict, action: str) -> None:
     """
     if registry is None:
         return
-    hooks = registry.collect("route_hooks")
+    hooks = registry.collect(kind)
     for h in hooks:
         fn = getattr(h, action, None)
         if fn is None:
@@ -709,7 +678,7 @@ def _apply_route_hooks(registry, ctx: dict, action: str) -> None:
             fn(ctx)
         except Exception as e:
             sys.stderr.write(
-                f"[route_hook warning] {h.name}.{action} failed: "
+                f"[{kind} warning] {h.name}.{action} failed: "
                 f"{type(e).__name__}: {e}\n"
             )
 
@@ -762,13 +731,6 @@ def cmd_stop(backend: Backend, config: dict, registry=None):
 def cmd_restart(backend: Backend, config: dict, *, clean: bool = False, registry=None):
     if clean and os.path.isfile(backend.cache_file):
         os.remove(backend.cache_file)
-    # 人工介入后清掉 watchdog 的失败状态，避免误判为"还在触顶窗口内"
-    for f in ("/tmp/proxyctl-recover-history", "/tmp/proxyctl-recover-stuck",
-              "/tmp/proxyctl-proxy-fail", "/tmp/proxyctl-recover-cooldown",
-              "/tmp/sb-recover-history", "/tmp/sb-recover-stuck",
-              "/tmp/sb-recover-count", "/tmp/sb-proxy-fail"):
-        try: os.remove(f)
-        except (FileNotFoundError, PermissionError): pass
     service_restart(backend)
     print(f"{backend.name} restarted{'  (cache cleared)' if clean else ''}")
     _wait_ready(backend)
@@ -1067,68 +1029,16 @@ def _mode_singbox(config_path: str, target: str):
 
 # ── 命令：dns-lock / dns-unlock ───────────────────────────────────────────────
 
-DNS_LOCK_PLIST_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/bash</string>
-    <string>{watchdog_path}</string>
-  </array>
-  <key>StartInterval</key>
-  <integer>30</integer>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PROXYCTL_CONFIG_DIR</key>
-    <string>{config_dir}</string>
-    <key>PROXYCTL_API_BASE</key>
-    <string>{api_base}</string>
-    <key>PROXYCTL_API_SECRET</key>
-    <string>{api_secret}</string>
-    <key>PROXYCTL_ENGINE_LABEL</key>
-    <string>{engine_label}</string>
-    <key>PROXYCTL_CORP_DOMAIN</key>
-    <string>{corp_domain}</string>
-    <key>PROXYCTL_TUIC_HEALTHCHECK</key>
-    <string>{tuic_healthcheck}</string>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>{log_path}</string>
-  <key>StandardErrorPath</key>
-  <string>{log_path}</string>
-</dict>
-</plist>
-"""
+DNS_HELPER = "/Library/PrivilegedHelperTools/proxyctl-dns-watchdog"
 
 
 def _render_dns_lock_plist(backend: Backend, config: dict) -> str:
-    """根据 config 渲染 dns-lock plist 内容。
-
-    所有路径/label/secret 由 config + 默认值组合得出；plist 内容不依赖任何
-    仓库外文件（无须先复制模板到 ~/.config/proxyctl/launchdaemons/）。
-    """
-    dns_lock_label = config.get("dns_lock_label", DEFAULTS["dns_lock_label"])
-    watchdog_path = os.path.join(HOME, ".local", "bin", "proxyctl-dns-watchdog")
-    corp = (config.get("corp_dns") or {})
-    healthcheck_off = (config.get("watchdog") or {}).get("tuic_healthcheck") is False
-
-    return DNS_LOCK_PLIST_TEMPLATE.format(
-        label           = dns_lock_label,
-        watchdog_path   = watchdog_path,
-        config_dir      = DEFAULT_CONFIG_DIR,
-        api_base        = config.get("api_base", DEFAULTS["api_base"]),
-        api_secret      = config.get("api_secret", ""),
-        engine_label    = backend.label,
-        corp_domain     = corp.get("domain", ""),
-        tuic_healthcheck= "0" if healthcheck_off else "1",
-        log_path        = os.path.join(DEFAULT_CONFIG_DIR, "dns-watchdog.log"),
-    )
+    import plistlib
+    return plistlib.dumps({
+        "Label": config.get("dns_lock_label", DEFAULTS["dns_lock_label"]),
+        "ProgramArguments": ["/bin/bash", DNS_HELPER],
+        "StartInterval": 30, "RunAtLoad": True,
+    }).decode()
 
 
 def cmd_engine(backend: Backend, target: str, config: dict):
@@ -1346,7 +1256,7 @@ def cmd_dns_lock(config: dict, backend: Backend, *, reload: bool = False):
         return
     dns_lock_label = config.get("dns_lock_label", DEFAULTS["dns_lock_label"])
     dns_lock_plist = f"/Library/LaunchDaemons/{dns_lock_label}.plist"
-    dns_watchdog = os.path.join(HOME, ".local", "bin", "proxyctl-dns-watchdog")
+    dns_watchdog = DNS_HELPER
 
     full_label = f"system/{dns_lock_label}"
     already_registered = launchctl_running(full_label)
@@ -1359,7 +1269,7 @@ def cmd_dns_lock(config: dict, backend: Backend, *, reload: bool = False):
 
     if not os.access(dns_watchdog, os.X_OK):
         _io.fail(f"看门狗脚本不可执行 {dns_watchdog}",
-                 hint="把 scripts/dns-watchdog 安装到该位置（或重新跑 install.sh）",
+                 hint="sudo install -o root -g wheel -m 755 scripts/dns-watchdog " + DNS_HELPER,
                  doc="dns", code=_io.DEPENDENCY_MISSING, cmd="dns-lock")
 
     argvs = _dns_lock_subprocess_argvs(dns_lock_plist, full_label)
@@ -1387,7 +1297,7 @@ def cmd_dns_lock(config: dict, backend: Backend, *, reload: bool = False):
     print(f"{GREEN}dns-lock daemon 已安装并启动{NC}")
     print(f"label: {dns_lock_label}")
     print(f"plist: {dns_lock_plist}  (内嵌模板渲染，含 config.yaml 注入的 env)")
-    print(f"日志:  {os.path.join(DEFAULT_CONFIG_DIR, 'dns-watchdog.log')}")
+    print("日志:  /var/log/proxyctl-dns.log")
 
 
 def cmd_dns_unlock(config: dict):
@@ -2460,13 +2370,6 @@ def _plan_restart(backend, config, *, clean: bool = False) -> list[dict]:
             "reversible": False,
             "side_effects": ["cache"],
         })
-    steps.append({
-        "action": "fs_remove",
-        "target": "/tmp/proxyctl-recover-* /tmp/sb-recover-* /tmp/sb-proxy-fail",
-        "summary": "清空 watchdog 失败状态文件（避免误判触顶窗口）",
-        "reversible": False,
-        "side_effects": ["cache"],
-    })
     argvs = _service_restart_argvs(backend)
     if not IS_MACOS:
         steps.append({
@@ -2821,7 +2724,8 @@ def main():
         ensure_linux_user_session()
     config = load_config()
     backend = get_backend(config)
-    registry = load_plugins(config)
+    tooling = sys.argv[1:2] == ["plugins"] and len(sys.argv) > 2
+    registry = None if tooling else load_plugins(config)
     api_base = config.get("api_base", DEFAULTS["api_base"])
     api_secret = config.get("api_secret", "")
 
@@ -2880,13 +2784,78 @@ def _h_restart_clean(ctx):
                 registry=ctx["registry"])
 
 def _h_recover(ctx):
+    if ctx["args"]:
+        from proxyctl.core.plugin import Plugin
+        plugin, _ = _selected_plugin(ctx, "recover")
+        if type(plugin).plan_recovery is Plugin.plan_recovery:
+            _io.fail("Plugin does not support recovery", cmd="recover", code=_io.USAGE,
+                     as_json=GLOBAL_FLAGS.get("json"))
+
+        def plan():
+            return ctx["registry"].recovery(plugin.name, {"config": ctx["config"],
+                "engine": ctx["backend"].name, "phase": "recover"})
+
+        def execute():
+            done = []
+            for key, op in plan().items():
+                current = plan().get(key)
+                if not current or current.describe() != op.describe():
+                    raise ValueError(f"{key}: plan changed")
+                current.apply()
+                if not current.verify():
+                    raise ValueError(f"{key}: verification failed")
+                done.append(key)
+            if GLOBAL_FLAGS.get("json"):
+                _io.emit_json(_io.envelope("recover", data={"verified": done}))
+            else:
+                print("Verified: " + ", ".join(done) if done else "No changes needed")
+
+        try:
+            _maybe_dry_run("recover", lambda: [op.describe() for op in plan().values()])
+            return _exec_with_lock("system", "recover", execute)
+        except Exception as exc:
+            _io.fail(str(exc), cmd="recover", code=_io.GENERIC, as_json=GLOBAL_FLAGS.get("json"))
     _maybe_dry_run("recover",
                    lambda: _plan_recover(ctx["backend"], ctx["config"]))
     cmd_recover(ctx["backend"], ctx["config"])
+    registry = ctx["registry"]
+    registry.invoke("on_recover", registry.snapshot({"config": ctx["config"], "phase": "recover"}))
 def _h_dns_unlock(ctx):
     _maybe_dry_run("dns-unlock", lambda: _plan_dns_unlock(ctx["config"]))
     _exec_with_lock("daemon", "dns-unlock", cmd_dns_unlock, ctx["config"])
-def _h_plugins(ctx):  cmd_plugins(ctx["registry"])
+def _h_plugins(ctx):
+    from pathlib import Path
+    from proxyctl.core.extension_tools import scaffold, isolated
+    args = ctx["args"]
+    if not args:
+        return cmd_plugins(ctx["registry"])
+    if args == ["watch"]:
+        from proxyctl.core.network import watch
+        def load():
+            config = load_config()
+            backend = get_backend(config)
+            return load_plugins(config), {"config": config, "engine": backend.name,
+                                          "label": backend.label}
+        _maybe_dry_run("plugins", lambda: [{"action":"watch", "target":"network",
+            "summary":"Dispatch user network events", "side_effects":["system"]}])
+        return watch(load, Path.home() / ".local/state/proxyctl")
+    if len(args) != 2 or args[0] not in ("scaffold", "validate", "test"):
+        _io.fail("plugins scaffold|validate|test ID", cmd="plugins", code=_io.USAGE,
+                 as_json=GLOBAL_FLAGS.get("json"))
+    action, name = args
+    try:
+        if action == "scaffold":
+            _maybe_dry_run("plugins", lambda: [{"action": "create", "target": name,
+                "summary": f"Create plugin {name}", "side_effects": ["config-write"]}])
+            result = _exec_with_lock("config", "plugins", scaffold, Path(USER_PLUGIN_DIR), name)
+        else:
+            result = isolated(action, name, USER_PLUGIN_DIR, ctx["config"])
+    except Exception as exc:
+        _io.fail(str(exc), cmd="plugins", code=_io.CONFIG_ERR, as_json=GLOBAL_FLAGS.get("json"))
+    if GLOBAL_FLAGS.get("json"):
+        _io.emit_json(_io.envelope("plugins", data=result))
+    else:
+        print(result)
 
 def _h_status(ctx):
     from proxyctl.status import cmd_status
@@ -2897,8 +2866,26 @@ def _h_status(ctx):
 def _h_log(ctx):
     cmd_log(ctx["backend"], ctx["args"])
 
+def _selected_plugin(ctx, command):
+    from proxyctl.core.plugin import PluginRegistry
+    args = ctx["args"]
+    if len(args) == 2 and args[0] == "--plugin":
+        for plugin in ctx["registry"].plugins:
+            if plugin.name == args[1]:
+                registry = PluginRegistry()
+                registry.register(plugin)
+                return plugin, registry.snapshot({"config": ctx["config"], "phase": command,
+                    "engine": ctx["backend"].name, "mode": get_mode(ctx["backend"])})
+    _io.fail("Expected --plugin <loaded-id>", cmd=command, code=_io.USAGE,
+             as_json=GLOBAL_FLAGS.get("json"))
+
+
 def _h_check(ctx):
     from proxyctl.check import cmd_check
+    if ctx["args"]:
+        from proxyctl.check import check_plugin
+        plugin, snapshot = _selected_plugin(ctx, "check")
+        return check_plugin(plugin, snapshot, ctx["api_base"], ctx["api_secret"], GLOBAL_FLAGS)
     mode_str = get_mode(ctx["backend"])
     cmd_check(ctx["backend"], ctx["api_base"], ctx["api_secret"],
               ctx["config"], mode_str, registry=ctx["registry"])
@@ -3017,7 +3004,16 @@ def _h_trace(ctx):
                  doc="troubleshooting",
                  code=_io.USAGE, cmd="trace",
                  as_json=GLOBAL_FLAGS.get("json", False))
-    from proxyctl.trace import cmd_trace
+    from proxyctl.trace import cmd_trace, _parse_input
+    scheme, domain, port, _ = _parse_input(ctx["args"][0])
+    registry = ctx["registry"]
+    if registry is not None:
+        snapshot = registry.snapshot({"config": ctx["config"], "scheme": scheme,
+                                      "domain": domain.lower().rstrip("."), "port": port})
+        reason = registry.trace_denial(snapshot)
+        if reason:
+            _io.fail(reason, cmd="trace", code=_io.CONFIG_ERR,
+                     as_json=GLOBAL_FLAGS.get("json", False))
     cmd_trace(ctx["args"][0], ctx["api_base"], ctx["api_secret"], ctx["config"])
 
 def _h_explain(ctx):

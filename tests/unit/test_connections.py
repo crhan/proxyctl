@@ -17,7 +17,7 @@ LSOF_OUTPUT = "\n".join([
     "f27u",
     "nTCP 127.0.0.1:54321->127.0.0.1:7890 (ESTABLISHED)",
     "f28u",
-    "nTCP 30.230.81.9:54323->203.0.113.10:443 (ESTABLISHED)",
+    "nTCP 192.0.2.9:54323->203.0.113.10:443 (ESTABLISHED)",
     "p456",
     "cClaude",
     "f31u",
@@ -438,7 +438,7 @@ def test_connections_parse_linux_ss_output():
     text = (
         'ESTAB 0 0 127.0.0.1:54321 127.0.0.1:7890 '
         'users:(("Codex",pid=123,fd=27))\n'
-        'ESTAB 0 0 30.230.81.9:54323 203.0.113.10:443 '
+        'ESTAB 0 0 192.0.2.9:54323 203.0.113.10:443 '
         'users:(("Codex",pid=123,fd=28))\n'
     )
     rows = connections.parse_ss_lines(text)
@@ -454,7 +454,7 @@ def test_connections_parse_linux_ss_output():
 def test_connections_parse_netstat_proxy_owner():
     text = (
         "tcp4 0 0 127.0.0.1.58380 127.0.0.1.7890 ESTABLISHED "
-        "130 322 392384 131072 com.antgroup.asp:47283 "
+        "130 322 392384 131072 com.example.net:47283 "
         "00182 00000008 00000000075bc7fb 00000081 04000900 2 0 000000\n"
         "tcp4 0 0 127.0.0.1.7890 127.0.0.1.58380 ESTABLISHED "
         "748 39 408064 146988 mihomo:77574 "
@@ -464,7 +464,8 @@ def test_connections_parse_netstat_proxy_owner():
     owners = connections.parse_netstat_proxy_owners(text, 7890, {58380})
 
     owner = owners[58380]
-    assert owner.app == "com.antgroup.asp"
+    assert owner.app == "com.example.net"
+    assert not connections._is_system_extension_owner(owner)
     assert owner.pid == 47283
     assert owner.state == "ESTABLISHED"
 
@@ -480,10 +481,10 @@ def test_connections_reports_network_extension_owner(fake_subprocess, monkeypatc
         ["netstat", "-anv", "-p", "tcp"],
         stdout=(
             "tcp4 0 0 127.0.0.1.58380 127.0.0.1.7890 ESTABLISHED "
-            "130 322 392384 131072 com.antgroup.asp:47283 "
+            "130 322 392384 131072 com.example.net:47283 "
             "00182 00000008 00000000075bc7fb 00000081 04000900 2 0 000000\n"
             "tcp4 0 0 127.0.0.1.58382 127.0.0.1.7890 ESTABLISHED "
-            "130 322 392384 131072 com.antgroup.asp:47283 "
+            "130 322 392384 131072 com.example.net:47283 "
             "00182 00000008 00000000075bc7fc 00000081 04000900 2 0 000000\n"
         ),
     )
@@ -491,16 +492,16 @@ def test_connections_reports_network_extension_owner(fake_subprocess, monkeypatc
         ["ps", "-p", "47283", "-o", "comm="],
         stdout=(
             "/Library/SystemExtensions/uuid/"
-            "com.antgroup.aspect.server.extension.systemextension/"
-            "Contents/MacOS/com.antgroup.aspect.server.extension\n"
+            "com.example.network.extension.systemextension/"
+            "Contents/MacOS/com.example.network.extension\n"
         ),
     )
     fake_subprocess.set_result(
         ["ps", "-p", "47283", "-o", "command="],
         stdout=(
             "/Library/SystemExtensions/uuid/"
-            "com.antgroup.aspect.server.extension.systemextension/"
-            "Contents/MacOS/com.antgroup.aspect.server.extension\n"
+            "com.example.network.extension.systemextension/"
+            "Contents/MacOS/com.example.network.extension\n"
         ),
     )
     _install_connections_api(monkeypatch, {
@@ -566,7 +567,7 @@ def test_connections_reports_network_extension_owner(fake_subprocess, monkeypatc
     assert report["summary"]["inconsistent_proxy_owner_group_count"] == 0
     assert report["summary"]["mixed_route_group_count"] == 0
     row = report["proxy_owner_connections"][0]
-    assert row["owner"]["app"] == "com.antgroup.asp"
+    assert row["owner"]["app"] == "com.example.net"
     assert row["candidate_contexts"] == ["codex_app", "codex_cli"]
     assert row["owner"]["system_extension_owner"] is True
     assert row["owner"]["matches_app_filter"] is False
@@ -591,7 +592,7 @@ def test_connections_reports_network_extension_owner(fake_subprocess, monkeypatc
 
 def test_connections_proxy_owner_group_warns_on_mixed_chains():
     base = {
-        "owner": {"app": "com.antgroup.asp"},
+        "owner": {"app": "com.example.net"},
         "routed_via_proxy": True,
         "local_source_port": 1,
         "mihomo": {
@@ -648,7 +649,7 @@ def test_connections_human_output_uses_chinese_proxy_owner_labels():
             "warning": None,
         }],
         "proxy_owner_connections": [{
-            "owner": {"app": "com.antgroup.asp", "pid": 47283,
+            "owner": {"app": "com.example.net", "pid": 47283,
                       "state": "ESTABLISHED", "app_contexts": []},
             "local_source_port": 58380,
             "candidate_contexts": ["codex_app"],
@@ -688,7 +689,7 @@ def test_connections_human_output_uses_chinese_proxy_owner_labels():
     assert "系统扩展也按普通进程统计" in text
     assert "源端口样例: 58380" in text
     assert "持有进程:" in text
-    assert "com.antgroup.asp(pid=47283)  1 条" in text
+    assert "com.example.net(pid=47283)  1 条" in text
     assert "worker(pid=39707)  1 条" in text
     assert "候选: Codex App" in text
     assert "路由=代理" in text
@@ -1069,17 +1070,17 @@ def test_verbose_human_view_expands_socket_detail(fake_subprocess, monkeypatch):
         ["netstat", "-anv", "-p", "tcp"],
         stdout=(
             "tcp4 0 0 127.0.0.1.58380 127.0.0.1.7890 ESTABLISHED "
-            "130 322 392384 131072 com.antgroup.asp:47283 "
+            "130 322 392384 131072 com.example.net:47283 "
             "00182 00000008 00000000075bc7fb 00000081 04000900 2 0 000000\n"
         ),
     )
     fake_subprocess.set_result(
         ["ps", "-p", "47283", "-o", "comm="],
-        stdout="/Library/SystemExtensions/.../com.antgroup.aspect.server.extension\n",
+        stdout="/Library/SystemExtensions/.../com.example.network.extension\n",
     )
     fake_subprocess.set_result(
         ["ps", "-p", "47283", "-o", "command="],
-        stdout="/Library/SystemExtensions/.../com.antgroup.aspect.server.extension --runas-extension\n",
+        stdout="/Library/SystemExtensions/.../com.example.network.extension --runas-extension\n",
     )
     _install_connections_api(monkeypatch, {
         "connections": [{
@@ -1129,7 +1130,7 @@ def test_verbose_off_by_default_keeps_summary_only(fake_subprocess, monkeypatch)
         ["netstat", "-anv", "-p", "tcp"],
         stdout=(
             "tcp4 0 0 127.0.0.1.58380 127.0.0.1.7890 ESTABLISHED "
-            "130 322 392384 131072 com.antgroup.asp:47283 "
+            "130 322 392384 131072 com.example.net:47283 "
             "00182 00000008 00000000075bc7fb 00000081 04000900 2 0 000000\n"
         ),
     )
@@ -1292,7 +1293,7 @@ def test_verbose_human_shows_history_when_available(tmp_path, fake_subprocess,
         ["netstat", "-anv", "-p", "tcp"],
         stdout=(
             "tcp4 0 0 127.0.0.1.58380 127.0.0.1.7890 ESTABLISHED "
-            "130 322 392384 131072 com.antgroup.asp:47283 "
+            "130 322 392384 131072 com.example.net:47283 "
             "00182 00000008 00000000075bc7fb 00000081 04000900 2 0 000000\n"
         ),
     )

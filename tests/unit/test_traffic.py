@@ -126,7 +126,7 @@ def test_traffic_line_app_attribution_confidence(monkeypatch):
     _install_fetch(monkeypatch, [
         _conn(2001, "api.anthropic.com",
               ["SG-Residential-01", "residential-sg", "claude"], 100, 900),
-        _conn(2002, "yuque.antfin.com", ["DIRECT"], 10, 90),
+        _conn(2002, "wiki.example.org", ["DIRECT"], 10, 90),
     ])
     monkeypatch.setattr(traffic, "collect_lsof_connections", lambda filters: [])
     monkeypatch.setattr(
@@ -134,7 +134,8 @@ def test_traffic_line_app_attribution_confidence(monkeypatch):
         "collect_netstat_proxy_owners",
         lambda port, ports: {
             2001: ProxyOwner(2001, 7890, "ESTABLISHED",
-                             "com.antgroup.asp", 47283, "raw"),
+                             "com.example.net", 47283, "raw",
+                             process="/Library/SystemExtensions/example/agent"),
             2002: ProxyOwner(2002, 7890, "ESTABLISHED",
                              "DingTalk", 40494, "raw"),
         },
@@ -154,7 +155,7 @@ def test_traffic_line_app_attribution_confidence(monkeypatch):
     assert by_app["Claude App / Claude CLI"]["app_breakdown"][0][
         "confidence"] == "inferred"
     assert by_app["Claude App / Claude CLI"]["app_breakdown"][0][
-        "owner_apps"] == ["com.antgroup.asp"]
+        "owner_apps"] == ["com.example.net"]
     assert by_app["DingTalk"]["app_breakdown"][0]["confidence"] == "socket-owner"
 
 

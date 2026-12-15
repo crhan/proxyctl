@@ -103,7 +103,7 @@ def _gather_engine(engine) -> dict:
             "etime": etime, "version": version_info}
 
 
-def _gather_ports(claude_proxy_label: str,
+def _gather_ports(daemons: dict,
                    port_list: list[tuple[int, str]] | None = None) -> dict:
     """采集端口监听状态。
 
@@ -114,20 +114,22 @@ def _gather_ports(claude_proxy_label: str,
     if port_list is None:
         port_list = [(7890, "proxy"), (9090, "api")]
     ports = [(p, desc, _port_listening(p)) for p, desc in port_list]
-    cp_running = False
-    cp_pid = ""
-    cp_port = False
+    return {"ports": ports, "daemons": _daemon_states(daemons)}
+
+
+def _daemon_states(daemons):
+    states = {}
     if IS_MACOS:
-        cp_label = f"system/{claude_proxy_label}"
-        cp_running = _launchctl_running(cp_label, sudo=True)
-        # fallback：兼容 sb 遗留的 com.singbox.claude-proxy
-        if not cp_running and claude_proxy_label != "com.singbox.claude-proxy":
-            cp_label = "system/com.singbox.claude-proxy"
-            cp_running = _launchctl_running(cp_label, sudo=True)
-        cp_pid = _launchctl_pid(cp_label, sudo=True) if cp_running else ""
-        cp_port = _port_listening(7891) if cp_running else False
-    return {"ports": ports, "cp_running": cp_running,
-            "cp_pid": cp_pid, "cp_port": cp_port}
+        for name, settings in (daemons or {}).items():
+            if not isinstance(settings, dict) or not settings.get("label"):
+                continue
+            label = "system/" + settings["label"]
+            running = _launchctl_running(label, sudo=True)
+            port = settings.get("port")
+            states[name] = {"running": running, "port": port,
+                            "pid": _launchctl_pid(label, sudo=True) if running else "",
+                            "listening": _port_listening(int(port)) if running and port else None}
+    return states
 
 
 def _gather_tun(engine, daemon_up: bool) -> dict:
@@ -243,9 +245,6 @@ def _gather_dns(dns_lock_label: str) -> dict:
                 "resolvers": [], "overrides": []}
 
     lock_up = _launchctl_running(f"system/{dns_lock_label}")
-    # fallback：兼容 sb 遗留的 com.singbox.dns-lock
-    if not lock_up and dns_lock_label != "com.singbox.dns-lock":
-        lock_up = _launchctl_running("system/com.singbox.dns-lock")
 
     r = subprocess.run(["scutil", "--dns"], capture_output=True, text=True)
     sys_dns = ""
@@ -346,13 +345,11 @@ def _print_engine(engine, mode: str, d_engine: dict, d_ports: dict):
             port_parts.append(f"{label}—")
     print(f"  ports  {' '.join(port_parts)}")
 
-    if d_ports["cp_running"]:
-        if d_ports["cp_port"]:
-            print(f"  claude  {GREEN}✓{NC} PID {d_ports['cp_pid'] or '?'} :7891")
-        else:
-            print(f"  claude  {YELLOW}✓{NC} daemon up, {RED}port 7891 not listening{NC}")
-    else:
-        print(f"  claude  — not running")
+    for name, state in d_ports.get("daemons", {}).items():
+        detail = f"PID {state['pid']}" if state["running"] else "not running"
+        if state["listening"] is not None:
+            detail += f" :{state['port']} " + ("✓" if state["listening"] else "not listening")
+        print(f"  {name}  {detail}")
 
 
 def _print_tun(engine, d_tun: dict):
@@ -503,7 +500,7 @@ def cmd_status(engine, api: str, api_secret: str,
         as_json = False
 
     dns_lock_label = config.get("dns_lock_label", "com.proxyctl.dns-lock")
-    claude_proxy_label = config.get("claude_proxy_label", "com.proxyctl.claude-proxy")
+    daemons = config.get("extra_daemons", {})
 
     # 端口列表：proxy 取 config.proxy_port，api 从 api_base URL 解析
     proxy_port = int(config.get("proxy_port", 7890))
@@ -518,7 +515,7 @@ def cmd_status(engine, api: str, api_secret: str,
     # 全部 section 并发采集，拿到一个打印一个
     with ThreadPoolExecutor(max_workers=8) as pool:
         f_engine  = pool.submit(_gather_engine, engine)
-        f_ports   = pool.submit(_gather_ports, claude_proxy_label, port_list)
+        f_ports   = pool.submit(_gather_ports, daemons, port_list)
         f_tun     = pool.submit(_gather_tun, engine, True)
         f_proxy   = pool.submit(_gather_proxy_settings)
         f_dns     = pool.submit(_gather_dns, dns_lock_label)
@@ -528,6 +525,7 @@ def cmd_status(engine, api: str, api_secret: str,
         ctx = {"engine": engine.name, "mode": mode, "config": config}
         sections = []
         if registry is not None:
+            ctx = registry.diagnostic_snapshot(ctx)
             sections = registry.collect("status_sections", ctx=ctx)
         f_sections = [(s, pool.submit(s.gather, ctx)) for s in sections]
 
@@ -563,6 +561,9 @@ def cmd_status(engine, api: str, api_secret: str,
             "system_proxy": d_proxy,
             "dns": d_dns,
             "network": d_network,
+            "extensions": ctx.get("extensions", {}),
+            "snapshot_version": ctx.get("version"),
+            "observed_at": ctx.get("observed_at"),
             "sections": _jsonify(d_sections),
             "env": env_proxy,
             "mode": mode,

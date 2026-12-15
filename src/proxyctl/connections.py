@@ -41,7 +41,6 @@ from proxyctl.connections_filters import (
     _route_kind_text,
 )
 
-KNOWN_SYSTEM_EXTENSION_OWNERS = ("com.antgroup.asp",)
 
 
 @dataclass
@@ -512,13 +511,13 @@ def _enrich_with_ps(rows: list[LocalConnection]) -> None:
 
 def _enrich_proxy_owners(rows) -> None:
     """Add process path and command line to netstat owners when possible."""
-    seen: set[int] = set()
+    processes: dict[int, tuple[str, str]] = {}
     for row in rows:
-        if row.pid is None or row.pid in seen:
+        if row.pid is None:
             continue
-        seen.add(row.pid)
-        row.process = _ps_field(row.pid, "comm=")
-        row.command = _ps_field(row.pid, "command=")
+        if row.pid not in processes:
+            processes[row.pid] = (_ps_field(row.pid, "comm="), _ps_field(row.pid, "command="))
+        row.process, row.command = processes[row.pid]
 
 
 def _ps_field(pid: int, field: str) -> str:
@@ -607,8 +606,6 @@ def _mihomo_route_kind(conn: dict[str, Any]) -> str:
 
 def _is_system_extension_owner(owner: ProxyOwner) -> bool:
     """Return whether a socket owner is likely a macOS System Extension."""
-    if owner.app in KNOWN_SYSTEM_EXTENSION_OWNERS:
-        return True
     text = " ".join([owner.app, owner.process, owner.command]).lower()
     return "/library/systemextensions/" in text or ".systemextension" in text
 

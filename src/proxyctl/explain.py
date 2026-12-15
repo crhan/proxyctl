@@ -101,7 +101,7 @@ def _t_config(backend, config) -> TopicCard:
         "edit": f"$EDITOR {_io_proxyctl_config_path()}",
         "verify": "proxyctl config get <key>",
         "next_commands": ["explain config-tracking", "explain ports",
-                          "explain corp-dns", "explain extra-daemons"],
+                          "explain plugins", "explain extra-daemons"],
     }
 
 
@@ -141,12 +141,12 @@ def _t_dns(backend, config) -> TopicCard:
     return {
         "topic": "dns",
         "summary": "DNS 行为：系统 DNS 必须指向 127.0.0.1 才能让 fakeip 生效。"
-                   "proxyctl 用三层防线（networksetup / AnyConnect / scutil）抵抗覆盖，"
+                   "proxyctl 使用 networksetup、插件和 scutil 管理 DNS，"
                    "并提供 dns-lock 看门狗。",
         "file": f"{backend.config_file}  [dns: 段]",
         "edit": "  # 修改 fake-ip-range / nameserver 等：编辑 mihomo dns: 段",
         "verify": "proxyctl status   # 看 'DNS 解析' 行；proxyctl trace example.com",
-        "next_commands": ["explain troubleshooting", "explain corp-dns", "fix"],
+        "next_commands": ["explain troubleshooting", "explain plugins", "fix"],
     }
 
 
@@ -230,23 +230,6 @@ def _t_env(backend, config) -> TopicCard:
     }
 
 
-@topic("corp-dns")
-def _t_corp_dns(backend, config) -> TopicCard:
-    corp = config.get("corp_dns") or {}
-    has = bool(corp.get("server") or corp.get("domain"))
-    return {
-        "topic": "corp-dns",
-        "summary": (
-            "企业内网 DNS / AnyConnect 集成。"
-            + ("当前已启用。" if has else "当前未配置（适合非企业环境）。")
-        ),
-        "file": _io_proxyctl_config_path() + "  [corp_dns: 段]",
-        "edit": "  # 填 server / domain / test_domain / ip_prefix / check_targets",
-        "verify": "proxyctl status   # 看 '企业内网' 段（若有 plugin 注入）",
-        "next_commands": ["explain plugins", "explain dns"],
-    }
-
-
 @topic("plugins")
 def _t_plugins(backend, config) -> TopicCard:
     user_plugin_dir = os.path.join(os.path.expanduser("~"),
@@ -254,9 +237,9 @@ def _t_plugins(backend, config) -> TopicCard:
     return {
         "topic": "plugins",
         "summary": (
-            "插件系统。8 种 hook：check_groups / check_targets / dns_hooks / "
-            "route_hooks / status_sections / watchdog_layers / audit_*。"
-            "内置：connectivity_basic / corp_network。"
+            "插件系统。observe / before_trace / check_groups / check_targets / dns_hooks / "
+            "route_hooks / status_sections / on_start / on_stop / on_recover / audit_*。"
+            "内置：connectivity_basic。"
         ),
         "file": user_plugin_dir + "/*.py",
         "edit": (
@@ -1055,7 +1038,7 @@ COMMANDS_META: list[dict] = [
     {"name": "check", "group": "diagnostic", "summary": "全面健康检查（4 阶段）",
      "args": [], "supports_json": True, "side_effects": ["network-io"],
      "needs_sudo": False, "interactive": False, "exit_codes": [0, 1, 5, 7],
-     "examples": ["proxyctl check", "proxyctl check --json"]},
+     "examples": ["proxyctl check", "proxyctl check --json", "proxyctl check --plugin lab"]},
     {"name": "connections", "group": "diagnostic",
      "summary": "本机 App/进程连接、macOS socket owner 与 mihomo /connections 关联",
      "args": [{"name": "keyword", "required": False, "repeatable": True,
@@ -1161,7 +1144,8 @@ COMMANDS_META: list[dict] = [
      "args": [], "supports_json": False, "side_effects": ["cache", "network-io"],
      "supports_dry_run": True,
      "needs_sudo": False, "interactive": False, "exit_codes": [0, 1, 2, 5, 7],
-     "examples": ["proxyctl recover", "proxyctl recover --dry-run"]},
+     "conditional_side_effects": {"--plugin": ["system"]},
+     "examples": ["proxyctl recover", "proxyctl recover --dry-run", "proxyctl recover --plugin lab --dry-run"]},
     # daemon / dns-lock
     {"name": "daemon", "group": "daemon",
      "summary": "管理 extra_daemons（如 claude-proxy）",
@@ -1217,9 +1201,12 @@ COMMANDS_META: list[dict] = [
      "args": [], "supports_json": True, "side_effects": [],
      "needs_sudo": False, "interactive": False, "exit_codes": [0, 2, 3],
      "examples": ["proxyctl log", "proxyctl log --tail 50 --no-follow"]},
-    {"name": "plugins", "group": "tool", "summary": "显示已加载插件",
-     "args": [], "supports_json": True, "side_effects": [],
-     "needs_sudo": False, "interactive": False, "exit_codes": [0],
+    {"name": "plugins", "group": "tool", "summary": "插件发现、生成、校验与回放",
+     "args": [{"name":"scaffold|validate|test ID","required":False}], "supports_json": True,
+     "side_effects": [], "conditional_side_effects": {"scaffold":["config-write"],
+         "watch":["system","network-io","cache"]},
+     "supports_dry_run": True,
+     "needs_sudo": False, "interactive": False, "exit_codes": [0,2,6,8],
      "examples": ["proxyctl plugins", "proxyctl plugins --json"]},
     # agent-only
     {"name": "explain", "group": "agent",
@@ -1413,7 +1400,7 @@ def cmd_config(args: list, backend, config) -> None:
             value = _resolve_dot_key(config, key)
         except KeyError:
             fail(f"未找到字段：{key}",
-                 hint=f"可用顶层字段示例：backend / api_base / proxy_port / corp_dns.server",
+                 hint=f"可用顶层字段示例：backend / api_base / proxy_port / extensions",
                  code=NOT_FOUND, cmd="config", as_json=as_json)
             return
         if as_json:
@@ -2037,7 +2024,7 @@ _SUGGESTION_DOCS: dict[str, dict] = {
     "autostart.binary_mismatch": {
         "summary": (
             "autostart 跑的 binary 与 PATH 里的不同。`mihomo -v` 看到一个版本，"
-            "实际服务跑另一个。哥之前调试 TUIC 时栽过的坑。"
+            "实际服务跑另一个。"
         ),
         "edit": (
             "  # 一键修复（v0.5.0+）：\n"

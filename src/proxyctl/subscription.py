@@ -288,9 +288,9 @@ def format_line(sub: dict[str, Any]) -> str:
     """组织一行人类可读的订阅状态摘要。
 
     示例输出（多种情况）：
-        Subscription: expire 2026-08-18 (91d left) · traffic 0.15G/500.00G (0.03%) · n2ray.dev
-        Subscription: EXPIRED 3d ago · last fetch HTTP 404 · n2ray.dev
-        Subscription: fetch failed — HTTP 500 · n2ray.dev
+        Subscription: expire 2026-08-18 (91d left) · traffic 0.15G/500.00G (0.03%) · provider.example
+        Subscription: EXPIRED 3d ago · last fetch HTTP 404 · provider.example
+        Subscription: fetch failed — HTTP 500 · provider.example
     """
     parts: list[str] = []
 

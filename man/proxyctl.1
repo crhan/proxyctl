@@ -72,7 +72,7 @@ v0.3.3 新增：\fB--list-sections\fR 列出所有 ASCII slug 形式的 section 
 \fBproxyctl explain\fR [\fITOPIC\fR]
 无参输出"想改 X 去哪？"速查表；带 topic 输出卡片。
 topic：rules, nodes, config, dns, engine, ports, extra-daemons, env,
-corp-dns, plugins, troubleshooting, exit-codes, agent, flags,
+plugins, troubleshooting, exit-codes, agent, flags,
 subscription, agent-protocol, locks。
 .TP
 .B proxyctl commands [--json] [--schema]
@@ -81,7 +81,7 @@ supports_dry_run / needs_sudo / interactive / exit_codes / examples。
 \fB--schema\fR 输出该 data 的 JSON Schema (Draft 2020-12)。
 .TP
 \fBproxyctl config\fR \fIpath\fR | \fIget\fR <key> | \fIset\fR <key> <value>
-查询 / 修改 proxyctl 自身配置。支持 dot 路径（\fBcorp_dns.server\fR）。
+查询 / 修改 proxyctl 自身配置。支持 dot 路径（\fBextensions.lab.ready\fR）。
 \fBset\fR 是原子写 + .bak 备份 + YAML 校验 + 失败回滚；支持 \fB--dry-run\fR。
 .TP
 .B proxyctl doctor [--json]
@@ -110,7 +110,8 @@ Linux systemctl --user）。
 .B proxyctl fix [--dry-run]
 修复 DNS / 代理 / 热重载（system + cache）。
 .TP
-.B proxyctl recover [\fB--dry-run\fR]
+.B proxyctl recover [--plugin ID] [\fB--dry-run\fR]
+指定插件时仅执行其恢复计划，写入前重新检查冲突，写入后验证。
 切网后软恢复：热重载 + 清 fakeip + 重测代理组（不重启进程）。
 \fB--dry-run\fR 自 0.4.2 起列出三个 Clash API endpoint。
 
@@ -127,7 +128,8 @@ Linux systemctl --user）。
 .B proxyctl status [--json]
 系统状态面板（引擎 / 端口 / TUN / DNS / 代理 / 网络 / Tailscale）。
 .TP
-.B proxyctl check [--json|--plain]
+.B proxyctl check [--plugin ID] [--json|--plain]
+指定插件时仅运行该插件的连通性检查。
 4 阶段健康检查：basic / groups / connectivity / outbound-ip。
 \fB--plain\fR 输出 TSV（stage / ok / detail）。
 .TP
@@ -192,7 +194,9 @@ rulePayload / host / IP 聚合目的地，输出 app_contexts / candidate_contex
 .B proxyctl log [--tail \fIN\fR] [--no-follow] [--json]
 查看后端日志。默认 \fItail -f\fR；\fB--json\fR 为 NDJSON（首行 meta header + 数据行）。
 .TP
-.B proxyctl plugins [--json]
+.B proxyctl plugins [watch|scaffold ID|validate ID|test ID] [--json]
+watch 在 macOS 用户会话中分发网络变化事件，每 30 秒补查一次。
+创建插件时支持 --dry-run。macOS 支持在禁网的子进程中校验与回放。
 显示已加载插件。
 
 .SH JSON ENVELOPE (schema v2)

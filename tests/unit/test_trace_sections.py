@@ -131,7 +131,7 @@ def test_section_rules_noresolve_skipped_on_domain(monkeypatch, capsys):
         {"type": "Match", "payload": "", "proxy": "proxy", "index": 2},
     ])
     rule, proxy = trace._section_rules(
-        "home.ts.net", ["100.110.226.97"], "x", "y",
+        "device.example", ["100.64.0.42"], "x", "y",
         noresolve_can_match=False, noresolve_payloads={"100.64.0.0/10"},
     )
     # IP 落在网段内，但 no-resolve + 域名连接 → 跳过 → 命中 Match
@@ -147,7 +147,7 @@ def test_section_rules_noresolve_matches_when_ip_present(monkeypatch):
         {"type": "Match", "payload": "", "proxy": "proxy", "index": 2},
     ])
     rule, proxy = trace._section_rules(
-        "100.110.226.97", ["100.110.226.97"], "x", "y",
+        "100.64.0.42", ["100.64.0.42"], "x", "y",
         noresolve_can_match=True, noresolve_payloads={"100.64.0.0/10"},
     )
     assert proxy == "DIRECT"
@@ -158,7 +158,7 @@ def test_section_rules_noresolve_default_backward_compat(monkeypatch):
     _mock_rules(monkeypatch, [
         {"type": "IPCIDR", "payload": "100.64.0.0/10", "proxy": "DIRECT", "index": 1},
     ])
-    rule, proxy = trace._section_rules("x", ["100.110.226.97"], "x", "y")
+    rule, proxy = trace._section_rules("x", ["100.64.0.42"], "x", "y")
     assert proxy == "DIRECT"
 
 

@@ -29,7 +29,7 @@ def _ok_sub(**overrides) -> dict:
         "fetch_http_status": 200,
         "fetch_channel": "proxy-7890",
         "fetch_error": None,
-        "url_host": "config.n2ray.dev",
+        "url_host": "config.provider.example",
         "expire_at": "2026-12-31T23:59:59+08:00",
         "expire_days_left": 200,
         "traffic_upload_bytes": 100,
@@ -37,7 +37,7 @@ def _ok_sub(**overrides) -> dict:
         "traffic_used_bytes": 1024 * 1024 + 100,
         "traffic_total_bytes": 1024 * 1024 * 1024 * 500,
         "traffic_used_pct": 0.05,
-        "info_nodes": ["官网:next.n2ray.dev", "到期:2026-12-31"],
+        "info_nodes": ["官网:next.provider.example", "到期:2026-12-31"],
         "node_count": 21,
         "relay_node_count": 21,
         "http_relay_sub_ok": True,
@@ -74,7 +74,7 @@ def test_load_happy_path(tmp_path, monkeypatch):
     sub = subscription.load()
     assert sub is not None
     assert sub["expire_days_left"] == 200
-    assert sub["url_host"] == "config.n2ray.dev"
+    assert sub["url_host"] == "config.provider.example"
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -150,7 +150,7 @@ def test_format_line_happy():
     line = subscription.format_line(_ok_sub())
     assert "expire 2026-12-31" in line
     assert "200d left" in line
-    assert "config.n2ray.dev" in line
+    assert "config.provider.example" in line
     assert "500.00G" in line
 
 

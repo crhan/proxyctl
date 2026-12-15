@@ -1,6 +1,6 @@
 """proxyctl.autostart — 自动启动 unit 解析与诊断（v0.5.0+）。
 
-哥的需求："plist 里跑的 mihomo 路径和版本是不是也应该检测"——
+检测 plist 中的引擎路径与版本。
 长期被忽略的 doctor 盲区。一个常见诡异场景：
     PATH 装了 mihomo v1.20，但 plist 还指向 v1.15 的旧 binary
     → 用户跑 `mihomo -v` 看到新版，实际服务跑老版

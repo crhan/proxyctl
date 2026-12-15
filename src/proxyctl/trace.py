@@ -140,7 +140,7 @@ def _load_noresolve_payloads(config_path: str = None) -> set:
 
 
 def _section_dns(domain: str, api: str, secret: str,
-                 fakeip_active: bool = False, corp_dns: dict = None) -> list:
+                 fakeip_active: bool = False) -> list:
     """
     [1/4] DNS 解析 — 通过 Clash API 查询域名 A 记录。
 
@@ -228,26 +228,7 @@ def _section_dns(domain: str, api: str, secret: str,
                 print(f"  A → {ip}  [{tag}]")
         else:
             print(f"  {YELLOW}无 A 记录{NC}")
-            # 探 corp-dns，判断是否需要内网/VPN（仅当配置了企业 DNS 时）
-            _corp = corp_dns or {}
-            _corp_server = _corp.get("server", "")
-            if _corp_server:
-                try:
-                    r = subprocess.run(
-                        ["dig", f"@{_corp_server}", "+short", "+timeout=2", domain],
-                        capture_output=True, text=True, timeout=4
-                    )
-                    corp_ips = [l.strip() for l in r.stdout.splitlines()
-                                if l.strip() and not l.strip().endswith(".")]
-                    if corp_ips:
-                        print(f"  {YELLOW}⚠ 内网域名{NC}：corp-dns 可解析 → "
-                              f"{', '.join(corp_ips[:2])}")
-                        print(f"  {YELLOW}需连接内网 / VPN 才可访问{NC}")
-                        resolved_ips.extend(corp_ips)
-                    else:
-                        print(f"  corp-dns 也无记录 (域名不存在或 DNS 故障)")
-                except Exception:
-                    pass
+
     else:
         print(f"  {RED}DNS 查询失败 (API 不可达){NC}")
 
@@ -655,8 +636,7 @@ def cmd_trace(raw_input: str, api: str, secret: str, config: dict = None):
         resolved_ips = [domain]
         collector["stages"]["dns"] = {"resolved": [domain], "skipped": True}
     else:
-        corp_dns = (config or {}).get("corp_dns", {}) or {}
-        resolved_ips = _section_dns(domain, api, secret, fakeip_active, corp_dns)
+        resolved_ips = _section_dns(domain, api, secret, fakeip_active)
         collector["stages"]["dns"] = {"resolved": list(resolved_ips), "skipped": False}
 
     # no-resolve 的 IP 规则只在连接带真实目的 IP 时才会被引擎匹配：

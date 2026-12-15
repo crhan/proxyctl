@@ -141,7 +141,8 @@ install_binaries() {
 
     # macOS 辅助脚本
     if [ "$OS" = "Darwin" ]; then
-        for script in dns-watchdog stuck-snapshot; do
+        info "可选的系统 DNS 维护脚本需单独安装，见 docs/EXTENSIONS.md"
+        for script in stuck-snapshot; do
             local target_script="$BIN_DIR/proxyctl-$script"
             info "安装 $script → $target_script"
             if [ -z "$DRY_RUN" ]; then

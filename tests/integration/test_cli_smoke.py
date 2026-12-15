@@ -42,6 +42,7 @@ def patched_env(monkeypatch):
         "dns_lock_label": "com.proxyctl.dns-lock",
     })
     monkeypatch.setattr(cli, "load_plugins", lambda c: MagicMock(plugins=[], errors=[],
+                                      trace_denial=MagicMock(return_value=None),
                                                                   collect=lambda *a, **k: []))
     monkeypatch.setattr(cli, "get_mode", lambda b: "tun")
 

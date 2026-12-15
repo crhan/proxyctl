@@ -62,7 +62,7 @@ def test_cmd_env_filters_ipv6_cidr_for_httpx_compat(capsys):
     cli.cmd_env({
         "proxy_port": 7890,
         "no_proxy_extra": [
-            ".crhan.com",
+            ".lab.example",
             ".ts.net",
             "100.64.0.0/10",
             "fd7a:115c::/48",
@@ -70,7 +70,7 @@ def test_cmd_env_filters_ipv6_cidr_for_httpx_compat(capsys):
     })
 
     out = capsys.readouterr().out
-    assert ".crhan.com" in out
+    assert ".lab.example" in out
     assert ".ts.net" in out
     assert "100.64.0.0/10" in out
     assert "fd7a:115c::/48" not in out
@@ -78,8 +78,8 @@ def test_cmd_env_filters_ipv6_cidr_for_httpx_compat(capsys):
 
 def test_normalize_no_proxy_extra_filters_ipv6_cidr_from_csv():
     assert cli._normalize_no_proxy_extra(
-        ".crhan.com, .ts.net, 100.64.0.0/10, fd7a:115c::/48"
-    ) == [".crhan.com", ".ts.net", "100.64.0.0/10"]
+        ".lab.example, .ts.net, 100.64.0.0/10, fd7a:115c::/48"
+    ) == [".lab.example", ".ts.net", "100.64.0.0/10"]
 
 
 def test_cmd_env_exports_and_unsets_proxy_env_extra(capsys):

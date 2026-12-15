@@ -156,24 +156,17 @@ def test_gather_engine_linux_stopped(monkeypatch, fake_subprocess):
 # _gather_ports
 # ────────────────────────────────────────────────────────────────────────────
 
-def test_gather_ports_no_claude_proxy(monkeypatch):
+def test_gather_ports_configured_daemons(monkeypatch):
     monkeypatch.setattr(status, "IS_MACOS", True)
-    monkeypatch.setattr(status, "_port_listening", lambda p: False)
-    monkeypatch.setattr(status, "_launchctl_running", lambda *a, **k: False)
-    d = status._gather_ports("com.proxyctl.claude-proxy")
-    assert d["cp_running"] is False
-    assert d["cp_port"] is False
-
-
-def test_gather_ports_with_claude_proxy(monkeypatch):
-    monkeypatch.setattr(status, "IS_MACOS", True)
-    monkeypatch.setattr(status, "_port_listening", lambda p: p == 7891)
-    monkeypatch.setattr(status, "_launchctl_running", lambda *a, **k: True)
+    monkeypatch.setattr(status, "_port_listening", lambda p: p == 1234)
+    monkeypatch.setattr(status, "_launchctl_running", lambda label, **k: label == "system/example")
     monkeypatch.setattr(status, "_launchctl_pid", lambda *a, **k: "789")
-    d = status._gather_ports("com.proxyctl.claude-proxy")
-    assert d["cp_running"] is True
-    assert d["cp_pid"] == "789"
-    assert d["cp_port"] is True
+    assert status._gather_ports({})["daemons"] == {}
+    states = status._gather_ports({"a": {"label": "example", "port": 1234},
+                                  "b": {"label": "other"}})["daemons"]
+    assert states["a"]["pid"] == "789"
+    assert states["a"]["listening"] is True
+    assert states["b"]["running"] is False
 
 
 # ────────────────────────────────────────────────────────────────────────────

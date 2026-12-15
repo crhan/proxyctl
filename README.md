@@ -129,7 +129,7 @@ proxyctl stop --dry-run --json | jq -r '.data.plan[] | select(.action=="subproce
 proxyctl status                   # 引擎 / 端口 / TUN / DNS / 系统代理 / 网络环境
 proxyctl status --json            # 同上，envelope 输出
 ```
-插件扩展点（StatusSection）可加企业 VPN / Tailscale / TUIC relay 等业务面板。
+使用[插件开发与迁移指南](https://github.com/crhan/proxyctl/blob/main/docs/EXTENSIONS.md)添加网络观测、目标检查、诊断限制和局部恢复。升级到 0.6 时请先迁移本地扩展，再更新系统 DNS 任务。
 
 ### `check` —— 4 阶段健康检查
 ```bash

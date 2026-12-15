@@ -93,10 +93,7 @@
 
 **用途：** 防止系统 DNS 被覆盖（DHCP/VPN/其他）
 
-**三层防线：**
-1. networksetup - 对抗 DHCP
-2. 劫持 AnyConnect DNS 条目 - 对抗 VPN
-3. scutil 兜底注入 - 对抗其他覆盖源
+系统任务仅维护 networksetup 和 scutil 通用 DNS 设置。其他网络服务由用户会话的插件通过 on_network 和 dns_hooks 管理。
 
 **使用场景：**
 - VPN 用户防止 DNS 被覆盖

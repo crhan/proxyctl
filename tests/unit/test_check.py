@@ -151,7 +151,7 @@ def test_append_route_column_falls_back_to_route_line():
 
 def test_append_route_column_aligns_via_by_visible_width():
     short_status = check._append_route_column(
-        "  ✓ corp-dns           30.64.127.127                                ok",
+        "  ✓ corp-dns           192.0.2.53                                ok",
         "-",
     )
     long_status = check._append_route_column(

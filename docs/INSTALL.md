@@ -67,7 +67,7 @@ cp bin/proxyctl ~/.local/bin/
 chmod +x ~/.local/bin/proxyctl
 
 # 脚本
-cp scripts/dns-watchdog ~/.local/bin/proxyctl-dns-watchdog
+sudo install -o root -g wheel -m 755 scripts/dns-watchdog /Library/PrivilegedHelperTools/proxyctl-dns-watchdog
 cp scripts/stuck-snapshot ~/.local/bin/proxyctl-stuck-snapshot
 chmod +x ~/.local/bin/proxyctl-*
 
