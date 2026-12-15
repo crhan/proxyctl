@@ -1,0 +1,28 @@
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_432b47bf97e128 20-21
+src/proxyctl/check.py
+  s_c54bb3f54bd30d::t_432b47bf97e128 1249-1254,1258-1259,1263-1264
+tests/unit/test_status.py
+  s_c54bb3f54bd30d::t_432b47bf97e128 159,161-162,164-169
+src/proxyctl/status.py
+  s_c54bb3f54bd30d::t_432b47bf97e128 106,117-121,123-132,351-355,506,521
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "fb7d6f907f1314b827980ec3782f704dfea255ea",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_432b47bf97e128": 3
+  }
+}
