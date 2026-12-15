@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.5.19] — 2026-12-15
+
 ### Fixed
 
 - **`check` 代理组面板不再吞掉非当前子组的成员列表。** selector/fallback
