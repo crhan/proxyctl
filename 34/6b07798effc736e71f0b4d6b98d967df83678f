@@ -1,0 +1,38 @@
+src/proxyctl/cli.py
+  s_c54bb3f54bd30d::t_51cfcde854a87a 1039,1043-1048,1266,1279
+  s_c54bb3f54bd30d::t_809b2e6d357d7c 1307
+install.sh
+  s_c54bb3f54bd30d::t_809b2e6d357d7c 144-145,313
+docs/INSTALL.md
+  s_c54bb3f54bd30d::t_809b2e6d357d7c 70,194
+tests/unit/test_network_runtime.py
+  s_c54bb3f54bd30d::t_809b2e6d357d7c 3-11
+docs/EXTENSIONS.md
+  s_c54bb3f54bd30d::t_809b2e6d357d7c 32-38
+scripts/dns-watchdog
+  s_c54bb3f54bd30d::t_51cfcde854a87a 2-4
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_51cfcde854a87a 24-25
+launchdaemons/com.proxyctl.dns-lock.plist
+  s_c54bb3f54bd30d::t_51cfcde854a87a 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "346b07798effc736e71f0b4d6b98d967df83678f",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_51cfcde854a87a": 4,
+    "t_809b2e6d357d7c": 4
+  }
+}
