@@ -1,0 +1,40 @@
+src/proxyctl/core/plugin.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 135-137,202,211-215
+  s_c54bb3f54bd30d::t_02fac31cb97b18 216
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_92b3756538e97c 10-11
+man/proxyctl.1
+  s_c54bb3f54bd30d::t_92b3756538e97c 197-198
+src/proxyctl/status.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 531,568-569
+src/proxyctl/cli.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 282-284,291,310,2890-2899
+src/proxyctl/check.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 1155-1156
+tests/unit/test_network_runtime.py
+  s_c54bb3f54bd30d::t_236a3a43e64ff9 1-27
+src/proxyctl/explain.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 1206-1207
+src/proxyctl/core/network.py
+  s_c54bb3f54bd30d::t_92b3756538e97c 1-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "e2e0e9c409ba0ee6b368657433236be3971b5eec",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_236a3a43e64ff9": 4,
+    "t_92b3756538e97c": 4
+  }
+}
