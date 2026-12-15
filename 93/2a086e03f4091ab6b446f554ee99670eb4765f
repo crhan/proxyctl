@@ -1,0 +1,30 @@
+src/proxyctl/core/network.py
+  s_c54bb3f54bd30d::t_0e506be3e36d06 32
+man/proxyctl.1
+  s_c54bb3f54bd30d::t_0e506be3e36d06 75,84
+tests/unit/test_network_runtime.py
+  s_c54bb3f54bd30d::t_0e506be3e36d06 4-22
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_0e506be3e36d06 24-25
+docs/FEATURES.md
+  s_c54bb3f54bd30d::t_0e506be3e36d06 96,195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "932a086e03f4091ab6b446f554ee99670eb4765f",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_0e506be3e36d06": 4
+  }
+}
