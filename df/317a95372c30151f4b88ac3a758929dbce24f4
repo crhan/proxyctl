@@ -1,0 +1,24 @@
+pyproject.toml
+  s_c54bb3f54bd30d::t_1cb17fa929f178 3
+CHANGELOG.md
+  s_c54bb3f54bd30d::t_1cb17fa929f178 8-11,1268-1269
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "df317a95372c30151f4b88ac3a758929dbce24f4",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1cb17fa929f178": 5
+  }
+}
