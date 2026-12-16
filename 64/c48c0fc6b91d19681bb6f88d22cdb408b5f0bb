@@ -1,0 +1,25 @@
+README.md
+  s_c54bb3f54bd30d::t_463854d6bea4f0 355-360
+src/proxyctl/trace.py
+  s_c54bb3f54bd30d::t_4fe8bb1b6d1c27 4-6,241-289,292,312-314,316-317,325-330,363-364,376-377,388,390,394,415-417,421-424,426-427,486,519,521,577,586,633,635,647,688,690,710-718,721,724,734,739-743,747-749
+tests/integration/test_regression_0_3_2.py
+  s_c54bb3f54bd30d::t_f29ba2e741a55e 106,115,124-125,142
+tests/unit/test_trace_sections.py
+  s_c54bb3f54bd30d::t_5b96f03f26ab05 119-120,475-502
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "64c48c0fc6b91d19681bb6f88d22cdb408b5f0bb",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  }
+}
