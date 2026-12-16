@@ -1,0 +1,21 @@
+src/proxyctl/core/plugin.py
+  s_c54bb3f54bd30d::t_0f5df83b0b77a9 131-134
+tests/unit/test_reload_owner.py
+  s_c54bb3f54bd30d::t_71dba4ac06facf 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "926f2f2e9d190bb88ba2f3abfa0ae7ca97e7565f",
+  "prompts": {},
+  "sessions": {
+    "s_c54bb3f54bd30d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2778f-6fc0-7593-9df8-db9b595e28f6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ruohan.chen <ruohan.chen@antgroup.com>"
+    }
+  }
+}
