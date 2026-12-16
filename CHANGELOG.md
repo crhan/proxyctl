@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-16
+
+### Changed
+
+- `trace` 在传输失败或 HTTP 状态为 2xx、3xx 以外的值时返回退出码 7，JSON 同步返回 `ok=false`。依赖旧版退出码的脚本需要调整。可读取 `data.stages.connectivity.curl_exit` 和 `http_status` 区分传输与 HTTP 错误。
+
+### Added
+
+- 在配置中设置 `reload_plugin`，可让指定插件独占 `fix` 和 `recover` 的 Mihomo 热重载。插件缺失或执行失败时停止重载。未配置时继续使用引擎 API。
+- `trace` 支持预测内联域名、IP 网段规则集及扁平 AND、OR 组合。前置规则无法判断时保留候选并将预测出口留空。
+- `trace` 区分活跃连接和历史记录，保留日志中的完整时间戳及组合规则。
+
 ## [0.6.0] — 2026-12-15
 
 升级前请阅读[扩展迁移指南](https://github.com/crhan/proxyctl/blob/v0.6.0/docs/EXTENSIONS.md)。旧版系统任务需要单独更新，安装 Python 包不会替换已注册的系统任务。
