@@ -103,14 +103,7 @@ def test_all_plan_funcs_no_system_double_prefix():
                 f"plan {name!r} target 含双前缀: {target!r}"
 
 
-# ── Bug #5: cmd_trace --json envelope.ok 不应被 remote_ip 字符串影响 ──────
-def test_cmd_trace_json_envelope_ok_is_true_when_no_remote_ip(monkeypatch,
-                                                                fake_subprocess,
-                                                                capsys):
-    """v0.3.0 → 0.3.2 修复：cmd_trace 把 _section_connectivity 返回的
-    (lines, remote_ip) 解包当 (lines, conn_ok)，导致 envelope 顶层 ok
-    跟随 remote_ip 字符串布尔波动。本测试验证：即使 remote_ip 为空，
-    envelope.ok 仍为 True；data.stages.connectivity.ok 仍是 False（informational）。"""
+def test_trace_failed_probe_returns_network_error(monkeypatch, fake_subprocess, capsys):
     from proxyctl import trace
 
     # mock 阶段函数（不真发 curl）
@@ -119,7 +112,7 @@ def test_cmd_trace_json_envelope_ok_is_true_when_no_remote_ip(monkeypatch,
     monkeypatch.setattr(trace, "_section_rules",
                         lambda *a, **kw: ("Match", "DIRECT"))
     monkeypatch.setattr(trace, "_section_connectivity",
-                        lambda *a, **kw: (["conn x"], ""))   # 空 remote_ip
+                        lambda *a, **kw: (kw["result"].update(ok=False) or ["conn x"], ""))   # 空 remote_ip
     monkeypatch.setattr(trace, "_section_connections",
                         lambda *a, **kw: None)
 
@@ -128,16 +121,11 @@ def test_cmd_trace_json_envelope_ok_is_true_when_no_remote_ip(monkeypatch,
         trace.cmd_trace("example.com", "http://x", "s", {"proxy_port": 7890})
     env = json.loads(capsys.readouterr().out)
 
-    # 核心断言：envelope.ok 与 remote_ip 解耦
-    assert env["schema_version"] == 2
-    assert env["ok"] is True, \
-        "trace envelope.ok 应固定 True（命令本身跑完即成功）"
-    assert env["code"] == 0
-
+    assert env["ok"] is False
+    assert env["code"] == 7
     conn = env["data"]["stages"]["connectivity"]
     assert "remote_ip" in conn
     assert conn["remote_ip"] == ""
-    # connectivity.ok 是 informational：remote_ip 空 → False（不影响 envelope.ok）
     assert conn["ok"] is False
 
 
@@ -151,7 +139,7 @@ def test_cmd_trace_json_envelope_ok_is_true_when_remote_ip_present(monkeypatch,
     monkeypatch.setattr(trace, "_section_rules",
                         lambda *a, **kw: ("Match", "proxy"))
     monkeypatch.setattr(trace, "_section_connectivity",
-                        lambda *a, **kw: (["conn x"], "93.184.216.34"))
+                        lambda *a, **kw: (kw["result"].update(ok=True) or ["conn x"], "93.184.216.34"))
     monkeypatch.setattr(trace, "_section_connections",
                         lambda *a, **kw: None)
 

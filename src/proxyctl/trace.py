@@ -1,6 +1,9 @@
 """proxyctl trace — 域名链路诊断 (DNS → 规则预测 → 连通性 → 实际连接)"""
 
 import ipaddress
+from pathlib import Path
+
+import yaml
 import json
 import re
 import subprocess
@@ -235,9 +238,58 @@ def _section_dns(domain: str, api: str, secret: str,
     return resolved_ips
 
 
+def _provider_match(provider, domain, ips):
+    """Tri-state evaluation. External sources and ambiguous addresses stay unknown."""
+    if not isinstance(provider, dict) or provider.get("type") != "inline":
+        return None
+    entries = provider.get("payload")
+    if not isinstance(entries, list) or not all(isinstance(x, str) for x in entries):
+        return None
+    if provider.get("behavior") == "domain":
+        unknown = False
+        for value in entries:
+            value = value.lower()
+            if value.startswith("+."):
+                if domain == value[2:] or domain.endswith(value[1:]):
+                    return True
+            elif "*" in value or value.startswith("."):
+                unknown = True
+            elif domain == value:
+                return True
+        return None if unknown else False
+    if provider.get("behavior") == "ipcidr" and ips:
+        try:
+            nets = [ipaddress.ip_network(x, strict=False) for x in entries]
+            addresses = [ipaddress.ip_address(x) for x in ips]
+            if any(ip in ipaddress.ip_network("198.18.0.0/15") for ip in addresses):
+                return None
+            results = {any(ip in net for net in nets) for ip in addresses}
+            return results.pop() if len(results) == 1 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _match_sets(kind, payload, providers, domain, ips):
+    if kind == "RuleSet":
+        return _provider_match(providers.get(payload), domain, ips)
+    # The API emits flat expressions like ((RuleSet,a) && (RuleSet,b)).
+    op = " && " if kind == "AND" else " || "
+    if not (payload.startswith("(") and payload.endswith(")")):
+        return None
+    terms = payload[1:-1].split(op)
+    values = []
+    for term in terms:
+        match = re.fullmatch(r"\(RuleSet,([^(),]+)\)", term.strip())
+        values.append(_provider_match(providers.get(match[1]), domain, ips) if match else None)
+    if kind == "AND":
+        return False if False in values else None if None in values else True
+    return True if True in values else None if None in values else False
+
+
 def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
                    noresolve_can_match: bool = True,
-                   noresolve_payloads: set = None) -> tuple:
+                   noresolve_payloads: set = None, providers=None, evidence=None) -> tuple:
     """
     [2/4] 规则匹配 — 按引擎规则顺序逐条预测。
 
@@ -257,7 +309,12 @@ def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
     skipped_noresolve: list = []   # 因 no-resolve 被跳过、但本可命中的规则（用于提示）
 
     predicted_rule = predicted_proxy = None
+    uncertain = []
+    if evidence is not None:
+        evidence["unresolved"] = uncertain
     for rule in rules_data.get("rules", []):
+        if rule.get("extra", {}).get("disabled"):
+            continue
         rtype   = rule.get("type", "")
         payload = rule.get("payload", "")
         proxy   = rule.get("proxy", "")
@@ -265,7 +322,12 @@ def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
         matched = False
         detail  = ""
 
-        if rtype == "DomainSuffix":
+        if rtype in {"RuleSet", "AND", "OR"}:
+            matched = _match_sets(rtype, payload, providers or {}, domain.lower(), resolved_ips)
+            if matched is None:
+                uncertain.append(f"{rtype}({payload})")
+            detail = "内联规则集预测"
+        elif rtype == "DomainSuffix":
             if domain == payload or domain.endswith("." + payload):
                 matched = True
                 detail  = f"域名后缀 {payload}"
@@ -298,7 +360,8 @@ def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
         elif rtype == "Match":
             matched = True
             detail  = "兜底规则"
-        # GeoSite / GeoIP 无法客户端精确匹配，跳过
+        else:
+            uncertain.append(f"{rtype}({payload})")
 
         if matched:
             predicted_rule  = rule
@@ -309,18 +372,9 @@ def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
             print(f"  匹配原因: {detail}")
             print(f"  历史命中: {hit_count} 次")
 
-            # 提示跳过了哪些不确定的 GeoSite/GeoIP 规则
-            uncertain = [
-                r2 for r2 in rules_data["rules"][:rule.get("index", 0)]
-                if r2.get("type") in ("GeoSite", "GeoIP") and r2.get("proxy") != proxy
-            ]
             if uncertain:
-                types_str = ", ".join(
-                    f"{r2['type']}({r2['payload']})→{r2['proxy']}"
-                    for r2 in uncertain[-3:]
-                )
-                print(f"  {DIM}注: 跳过了 {len(uncertain)} 条 GeoSite/GeoIP 规则 "
-                      f"(无法客户端匹配): {types_str}{NC}")
+                print(f"  {YELLOW}仅为候选，前面有 {len(uncertain)} 条规则无法判断"
+                      f"（{', '.join(uncertain[-3:])}）{NC}")
 
             if skipped_noresolve:
                 nr_str = ", ".join(
@@ -331,13 +385,13 @@ def _section_rules(domain: str, resolved_ips: list, api: str, secret: str,
             break
 
     if not predicted_rule:
-        print(f"  {YELLOW}未匹配任何规则{NC}")
+        print(f"  {YELLOW}未找到可确认的规则{NC}" if uncertain else f"  {YELLOW}未匹配任何规则{NC}")
 
-    return predicted_rule, predicted_proxy
+    return predicted_rule, None if uncertain else predicted_proxy
 
 
 def _section_connectivity(scheme: str, domain: str, port, path: str,
-                          mode: dict | None = None) -> tuple:
+                          mode: dict | None = None, result=None) -> tuple:
     """[3/4] 连通性测试 — 走真实路径测试（经系统代理或 TUN）。
 
     Args:
@@ -358,12 +412,19 @@ def _section_connectivity(scheme: str, domain: str, port, path: str,
     cmd.append(test_url)
 
     remote_ip = ""
+    if result is None:
+        result = {}
+    result.update(ok=False, curl_exit=None, http_status=None)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
         parts = r.stdout.strip().split()
-        if len(parts) >= 4:
+        result["curl_exit"] = r.returncode
+        if parts and parts[0].isdigit():
+            result["http_status"] = int(parts[0]) or None
+        if len(parts) >= 4 and not r.returncode:
             http_code, t_conn, t_total, remote_ip = parts
-            cc = GREEN if http_code[0] in "23" else RED
+            result["ok"] = http_code[0] in "23"
+            cc = GREEN if result["ok"] else RED
 
             # remote_ip == 127.0.0.1 说明 curl 连到了本地代理/TUN，不是目标服务器
             # 根据当前模式标注实际走向，避免误导
@@ -422,7 +483,7 @@ def _grep_log_connections(domain: str, max_entries: int = 5) -> list:
             continue
         try:
             r = subprocess.run(
-                ["grep", "--text", "--", f"--> {domain}:", f],
+                ["grep", "--text", "-F", "--", f"--> {domain}:", f],
                 capture_output=True, text=True, timeout=5
             )
             if r.stdout.strip():
@@ -450,17 +511,14 @@ def _grep_log_connections(domain: str, max_entries: int = 5) -> list:
     if not lines:
         return []
 
-    if not lines:
-        return []
-
     # 解析并去重（按 rule+chain 去重，保留最近的）
     results = []
     seen = set()
     for line in reversed(lines):
         # time="2026-04-25T07:42:13..." ... [TCP] ... match Rule using chain
-        t_match = re.search(r'T(\d{2}:\d{2}:\d{2})', line)
+        t_match = re.search(r'(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d)?)', line)
         p_match = re.search(r'\[(TCP|UDP)\]', line)
-        r_match = re.search(r'match\s+(\S+)', line)
+        r_match = re.search(r'match\s+(.+?)\s+using\s+', line)
         c_match = re.search(r'using\s+(.+?)(?:\s*$|")', line)
 
         if r_match and c_match:
@@ -516,7 +574,7 @@ def _section_connections(domain: str, resolved_ips: list,
         # 没有活跃连接，从引擎日志中捞历史记录
         log_conns = _grep_log_connections(domain)
         if log_conns:
-            print(f"  {DIM}(无活跃连接，以下为日志中最近的记录){NC}")
+            print(f"  {DIM}(无活跃连接，以下仅为历史记录，无法验证本次路径){NC}")
             for entry in log_conns:
                 print(f"  {entry['time']}  {entry['proto']} → "
                       f"{CYAN}{entry['rule']}{NC} using "
@@ -525,7 +583,7 @@ def _section_connections(domain: str, resolved_ips: list,
             print(f"  {DIM}无活跃连接，日志中也无记录{NC}")
             if predicted_proxy:
                 print(f"  {DIM}基于规则预测，该域名应走: {BOLD}{predicted_proxy}{NC}")
-        return
+        return {"recent": log_conns, "source": "history" if log_conns else "none"}
 
     def fmt_bytes(b: int) -> str:
         if b < 1024:        return f"{b}B"
@@ -572,8 +630,9 @@ def _section_connections(domain: str, resolved_ips: list,
         flow = f"↑{fmt_bytes(g['up'])} ↓{fmt_bytes(g['down'])}"
         print(f"    {mark} {chain_str}  {DIM}·{NC}  {g['count']} 条  {DIM}{flow}{NC}")
 
+    active = {"source": "active", "groups": groups, "recent": []}
     if not predicted_proxy:
-        return
+        return active
     if mismatch_n == 0:
         print(f"  {GREEN}✓ 结论: 全部 {total} 条都走 {predicted_proxy}，与规则一致{NC}")
     elif match_n == 0:
@@ -585,6 +644,7 @@ def _section_connections(domain: str, resolved_ips: list,
         print(f"  {DIM}     旧链路是改规则前建立的连接（建连时已定死，不随规则切换），"
               f"会随超时自然断开；{NC}")
         print(f"  {DIM}     刷新页面后即全部走 {predicted_proxy}。{NC}")
+    return active
 
 
 def cmd_trace(raw_input: str, api: str, secret: str, config: dict = None):
@@ -625,8 +685,9 @@ def cmd_trace(raw_input: str, api: str, secret: str, config: dict = None):
     }
 
     connectivity_result = [None]
+    probe = {}
     def _run_connectivity():
-        connectivity_result[0] = _section_connectivity(scheme, domain, port, path, mode)
+        connectivity_result[0] = _section_connectivity(scheme, domain, port, path, mode, result=probe)
 
     t = threading.Thread(target=_run_connectivity)
     t.start()
@@ -646,11 +707,21 @@ def cmd_trace(raw_input: str, api: str, secret: str, config: dict = None):
     noresolve_can_match = _is_ip(domain) or (
         mode["enhanced_mode"] != "fake-ip" and mode["tun_enabled"]
     )
+    directory = Path((config or {}).get("config_dir") or Path.home() / ".config")
+    path_cfg = directory / "mihomo/config.yaml"
+    try:
+        providers = yaml.safe_load(path_cfg.read_text()).get("rule-providers", {})
+        if not isinstance(providers, dict):
+            providers = {}
+    except (OSError, yaml.YAMLError, AttributeError):
+        providers = {}
+    evidence = {}
     predicted_rule, predicted_proxy = _section_rules(
         domain, resolved_ips, api, secret,
-        noresolve_can_match, _load_noresolve_payloads(),
+        noresolve_can_match, _load_noresolve_payloads(path_cfg), providers, evidence,
     )
     collector["stages"]["rules"] = {
+        **evidence,
         "predicted_rule": predicted_rule,
         "predicted_proxy": predicted_proxy,
     }
@@ -660,18 +731,22 @@ def cmd_trace(raw_input: str, api: str, secret: str, config: dict = None):
     for line in lines:
         print(line)
     collector["stages"]["connectivity"] = {
-        "ok": bool(remote_ip),
+        **probe,
         "remote_ip": remote_ip,
         "lines": [_strip_ansi(line) for line in lines],
     }
 
-    _section_connections(domain, resolved_ips, predicted_proxy, api, secret)
+    connections = _section_connections(domain, resolved_ips, predicted_proxy, api, secret)
+    collector["stages"]["connections"] = connections or {"source": "active", "recent": []}
+    from proxyctl._io import emit_json, envelope, OK, NETWORK_ERR
+    ok = probe.get("ok", False)
+    code = OK if ok else NETWORK_ERR
 
     if as_json:
         _sys.stdout = _real_stdout
-        from proxyctl._io import emit_json, envelope, OK
-        emit_json(envelope("trace", data=collector, ok=True, code=OK))
-        _sys.exit(0)
+        emit_json(envelope("trace", data=collector, ok=ok, code=code))
+    if as_json or not ok:
+        _sys.exit(code)
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")

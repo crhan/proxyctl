@@ -352,3 +352,9 @@ Set `reload_plugin: example` to delegate Mihomo hot reloads from `fix` and
 external refresh jobs and raise on failure, including verification failure.
 A missing or failing owner stops the reload. Without this setting proxyctl
 uses the configured API directly. Dry runs report the owner without invoking it.
+
+`trace` exits 7 on a failed transfer or HTTP status outside 2xx/3xx.
+JSON exposes `stages.connectivity.curl_exit` and `http_status` under `data`.
+Predictions evaluate inline domain and IP sets and flat AND/OR combinations.
+Earlier unresolved rules leave the predicted proxy unset. Active connections
+and dated history are separate evidence sources, neither identifies a probe by itself.

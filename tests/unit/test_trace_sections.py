@@ -116,8 +116,8 @@ def test_section_rules_skips_unsupported_types(monkeypatch):
         {"type": "DomainSuffix", "payload": "google.com", "proxy": "auto", "index": 2},
     ])
     rule, proxy = trace._section_rules("google.com", [], "x", "y")
-    # 命中 DomainSuffix 而不是 GeoSite
-    assert proxy == "auto"
+    assert rule["type"] == "DomainSuffix"
+    assert proxy is None
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -472,3 +472,31 @@ def test_section_connections_sniffhost_match_when_host_is_ip(monkeypatch, capsys
     out = trace._strip_ansi(capsys.readouterr().out)
     assert "活跃连接 1 条" in out
     assert "✓ 结论: 全部 1 条都走 proxy" in out
+
+
+def test_inline_rules_and_history(_isolate_home):
+    providers = {
+        "hosts": {"type": "inline", "behavior": "domain", "payload": ["+.example.test"]},
+        "nets": {"type": "inline", "behavior": "ipcidr", "payload": ["192.0.2.0/24"]},
+    }
+    expr = "((RuleSet,hosts) && (RuleSet,nets))"
+    match = trace._match_sets
+    assert match("AND", expr, providers, "a.example.test", ["192.0.2.1"])
+    assert match("AND", expr, providers, "a.example.test", []) is None
+    assert match("AND", expr, providers, "a.example.test", ["192.0.2.1", "203.0.113.1"]) is None
+    assert match("OR", expr.replace("&&", "||"), providers, "example.test", [])
+    assert match("RuleSet", "hosts", providers, "badexample.test", []) is False
+    log = _isolate_home / ".config/mihomo/mihomo.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(f'time="2025-01-02T03:04:05Z" [TCP] --> example.test:443 match AND{expr} using DIRECT\n')
+    record, = trace._grep_log_connections("example.test")
+    assert record["time"] == "2025-01-02T03:04:05Z"
+    assert record["rule"] == "AND" + expr
+
+
+def test_http_error_and_curl_failure_with_remote_ip(fake_subprocess):
+    for code, rc, ok in [(503, 0, False), (302, 0, True), (200, 28, False)]:
+        fake_subprocess.set_default(stdout=f"{code} 0.1 0.2 192.0.2.1", returncode=rc)
+        probe = {}
+        trace._section_connectivity("https", "example.test", None, "/", result=probe)
+        assert probe == dict(ok=ok, curl_exit=rc, http_status=code)
