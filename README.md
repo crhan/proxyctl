@@ -343,3 +343,12 @@ MIT — 见 [LICENSE](LICENSE)。
 
 - [Mihomo](https://github.com/MetaCubeX/mihomo) —— Clash Meta 内核
 - [Sing-box](https://github.com/SagerNet/sing-box) —— 下一代代理内核
+
+### Exclusive configuration reload
+
+Set `reload_plugin: example` to delegate Mihomo hot reloads from `fix` and
+`recover` to one enabled plugin. Implement `reload_config(self, ctx)` with
+`engine`, `path`, `label` and `phase` in ctx. Serialize writes with any
+external refresh jobs and raise on failure, including verification failure.
+A missing or failing owner stops the reload. Without this setting proxyctl
+uses the configured API directly. Dry runs report the owner without invoking it.

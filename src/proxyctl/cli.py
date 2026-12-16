@@ -752,6 +752,33 @@ def cmd_restart(backend: Backend, config: dict, *, clean: bool = False, registry
 
 # ── 命令：fix ─────────────────────────────────────────────────────────────────
 
+def _reload_config(backend, config, registry, phase):
+    """Use exactly one reload writer, including when the selected plugin fails."""
+    owner = config.get("reload_plugin")
+    try:
+        if owner:
+            plugins = registry.plugins if registry else []
+            matches = [p for p in plugins if p.name == owner]
+            if len(matches) != 1:
+                raise ValueError(f"reload_plugin {owner!r} unavailable")
+            matches[0].reload_config({"engine": backend.name, "path": backend.config_file,
+                                      "phase": phase, "label": backend.label})
+            return
+        api = config.get("api_base", DEFAULTS["api_base"])
+        result = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+             "--noproxy", "*", "-X", "PUT", f"{api}/configs?force=true",
+             "-H", f"Authorization: Bearer {config.get('api_secret', '')}",
+             "-H", "Content-Type: application/json",
+             "-d", json.dumps({"path": str(backend.config_file)})],
+            capture_output=True, text=True, timeout=10)
+        if result.returncode or result.stdout.strip() not in ("200", "204"):
+            raise RuntimeError(f"HTTP {result.stdout.strip() or 'n/a'}")
+    except Exception as exc:
+        _io.fail(f"重载失败 ({exc})", code=_io.NETWORK_ERR, cmd=phase,
+                 as_json=GLOBAL_FLAGS.get("json", False))
+
+
 def cmd_fix(backend: Backend, config: dict, registry=None):
     """修复引擎状态：运行中则重注入 DNS/代理，已停止则还原系统配置。"""
     api_base = config.get("api_base", DEFAULTS["api_base"])
@@ -783,18 +810,11 @@ def cmd_fix(backend: Backend, config: dict, registry=None):
 
         # 热重载配置（跨平台，通过 Clash API）
         if backend.name == "mihomo":
-            subprocess.run(
-                ["curl", "-s", "--noproxy", "*", "-X", "PUT",
-                 f"http://127.0.0.1:9090/configs?force=true",
-                 "-H", f"Authorization: Bearer {api_secret}",
-                 "-H", "Content-Type: application/json",
-                 "-d", json.dumps({"path": backend.config_file})],
-                capture_output=True, timeout=8
-            )
+            _reload_config(backend, config, registry, "fix")
             print(f"  {GREEN}✓{NC} mihomo 配置已热重载")
             subprocess.run(
                 ["curl", "-s", "--noproxy", "*", "-X", "PUT",
-                 f"http://127.0.0.1:9090/cache/fakeip",
+                 f"{api_base}/cache/fakeip",
                  "-H", f"Authorization: Bearer {api_secret}"],
                 capture_output=True, timeout=5
             )
@@ -841,7 +861,7 @@ def cmd_fix(backend: Backend, config: dict, registry=None):
 
 # ── 命令：recover ─────────────────────────────────────────────────────────────
 
-def cmd_recover(backend: Backend, config: dict):
+def cmd_recover(backend: Backend, config: dict, registry=None):
     """切网后软恢复（清 DNS 缓存 + 重测代理组，不重启进程）"""
     api_base = config.get("api_base", DEFAULTS["api_base"])
     api_secret = config.get("api_secret", "")
@@ -863,21 +883,8 @@ def cmd_recover(backend: Backend, config: dict):
 
     # 步骤 1: 热重载 config（清 DNS cache）
     print(f"{BOLD}[1/3]{NC} 热重载配置（清 DNS 缓存）")
-    r = subprocess.run(
-        ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-         "--noproxy", "*", "-X", "PUT",
-         f"{api_base}/configs?force=true",
-         *auth, "-H", "Content-Type: application/json",
-         "-d", json.dumps({"path": backend.config_file})],
-        capture_output=True, text=True, timeout=10
-    )
-    if r.stdout.strip() in ("200", "204"):
-        print(f"  {GREEN}✓{NC} 配置已重载 (HTTP {r.stdout.strip()})")
-    else:
-        _io.fail(
-            f"重载失败 (HTTP {r.stdout.strip() or 'n/a'})",
-            hint="proxyctl restart",
-            doc="troubleshooting", code=_io.NETWORK_ERR, cmd="recover")
+    _reload_config(backend, config, registry, "recover")
+    print(f"  {GREEN}✓{NC} 配置已重载")
 
     # 步骤 2: flush fakeip cache
     print(f"{BOLD}[2/3]{NC} 清空 fakeip 缓存")
@@ -2118,6 +2125,9 @@ def _plan_fix(backend, config) -> list[dict]:
         "reversible": True,
         "side_effects": ["network-io"],
     })
+    if config.get("reload_plugin"):
+        plan[-1].update(action="system_op", target=f"plugin:{config['reload_plugin']}.reload_config",
+                          summary="由指定插件独占重载配置")
     return plan
 
 
@@ -2646,7 +2656,7 @@ def _plan_recover(backend, config) -> list[dict]:
     """
     api_base = config.get("api_base", DEFAULTS["api_base"])
     eps = _recover_curl_endpoints(api_base)
-    return [
+    plan = [
         {"action": "http_put",
          "target": eps["configs_reload"],
          "summary": "热重载配置（PUT /configs?force=true，清 DNS 缓存）",
@@ -2664,6 +2674,10 @@ def _plan_recover(backend, config) -> list[dict]:
          "reversible": True,
          "side_effects": ["network-io"]},
     ]
+    if config.get("reload_plugin"):
+        plan[0].update(action="system_op", target=f"plugin:{config['reload_plugin']}.reload_config",
+                          summary="由指定插件独占重载配置")
+    return plan
 
 
 # ── 主入口 ────────────────────────────────────────────────────────────────────
@@ -2817,7 +2831,7 @@ def _h_recover(ctx):
             _io.fail(str(exc), cmd="recover", code=_io.GENERIC, as_json=GLOBAL_FLAGS.get("json"))
     _maybe_dry_run("recover",
                    lambda: _plan_recover(ctx["backend"], ctx["config"]))
-    cmd_recover(ctx["backend"], ctx["config"])
+    cmd_recover(ctx["backend"], ctx["config"], ctx["registry"])
     registry = ctx["registry"]
     registry.invoke("on_recover", registry.snapshot({"config": ctx["config"], "phase": "recover"}))
 def _h_dns_unlock(ctx):

@@ -128,6 +128,10 @@ class Plugin:
         """Return a reason to stop all active probes, or None to continue."""
         return None
 
+    def reload_config(self, ctx: dict) -> None:
+        """Exclusive reload owner selected by reload_plugin. Raise on failure."""
+        raise NotImplementedError("reload_config is not implemented")
+
     def on_start(self, ctx: dict) -> None: pass
     def on_stop(self, ctx: dict) -> None: pass
     def on_recover(self, ctx: dict) -> None: pass
